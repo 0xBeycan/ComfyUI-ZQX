@@ -17,7 +17,8 @@ by the tests in `tests/`.
 | `ModelPatcher.add_patches({key: ("diff", (tensor,))})` | `model_patcher.py`, `lora.py::calculate_weight` | dense weight delta | **Used** by UCE Text Edit. |
 | `set_model_unet_function_wrapper` | `samplers.py::_calc_cond_batch` | wraps `apply_model` | single slot, conflicts with other nodes → not used |
 | `WrappersMP.DIFFUSION_MODEL` | `QwenImageTransformer2DModel.forward`, `NextDiT.forward` | `(executor, x, timestep, context, …)`, composable, keyed | **Used** by every model-patch node (reference passes, CADS context corruption, sigma publication for runtime LoRA). |
-| `ModelPatcher.add_weight_wrapper(key, fn)` | `model_patcher.py` (→ `m.weight_function`), `ops.py::cast_bias_weight` | function applied to the cast weight at every forward, after regular/low-vram LoRA patches | **Used** for sigma-scheduled / K-LoRA runtime LoRAs (no re-patching between steps). |
+| `ModelPatcher.add_weight_wrapper(key, fn)` | `model_patcher.py` (→ `m.weight_function`), `ops.py::cast_bias_weight` | function applied to the cast weight at every forward, after regular/low-vram LoRA patches | **Used** for sigma-scheduled / K-LoRA runtime LoRAs (no re-patching between steps). **Avoided** by the 0.3.0 bypass engine: a non-empty `weight_function` makes `cast_bias_weight` copy + dequantize the weight and disables MixedPrecisionOps' quantized matmul (`_use_quantized` requires `len(weight_function) == 0`), see §8.1. |
+| `ModelPatcher.set_injections(key, [PatcherInjection])` + `module.forward` replacement + `comfy_force_forward` | `model_patcher.py::inject_model / eject_model`, `weight_adapter/bypass.py::BypassForwardHook`, `ops.py::linear_input_act` / `CombinedLinear.prepare` | runs at every load (`partially_load` injects on exit of `use_ejected`, also in `ModelPatcherDynamic`), ejected on detach / clone switch | **Used** by the bypass LoRA engine (key `zqx_bypass_lora`, one injection + one DIFFUSION_MODEL wrapper with the same key, replaced as a pair by every downstream ZQX bypass node).  `eject_model` ejects in **insertion order**, so two injections wrapping one forward cannot unwind; stacking with core `LoraLoaderBypass` on the same module is unsupported and raises. |
 | native `ref_latents` / `ref_latents_method` (Qwen) | `qwen_image/model.py::_forward` | QIE reference tokens at frame index 1..n (`index`), `index_timestep_zero` (2511) doubles the timestep batch | used as the *oracle* of the reference-attention test; the reference patch coexists with it (keys exclude QIE tokens, frame offset skips past them) |
 | `transformer_options["sigmas"]`, `["cond_or_uncond"]`, `["sample_sigmas"]`, `["block_index"]`, `["total_blocks"]` | `samplers.py`, both models | current sigma (unbatched), chunk layout (0 = cond, 1 = uncond), full run schedule, block counter | `sigmas`, `cond_or_uncond`, `block_index` used. `block_index` is set only in the **main** loops; the pack's wrappers delete it before calling the model so that Z-Image's refiner blocks (which run through the same attention function first) are recognised by its absence. |
 | `PREDICT_NOISE` wrapper / `CFGGuider` subclass | `samplers.py` | per-step guidance | Sigma Split Guider subclasses `CFGGuider` (mirrors core `Guider_DualModel` for loading the second model). |
@@ -214,3 +215,51 @@ validate.  Node ids are unchanged; only the menu categories moved from `ZQX Expe
   patches skip foreign passes, but e.g. LoRA guidance inside steering doubles steering's passes).
 * Non-ZQX DIFFUSION_MODEL wrappers that launch several forwards do not clear a stale `block_index`; on Z-Image that
   could make refiner calls look like block calls to the ZQX attention hooks.
+
+## 8. Additions in 0.3.0
+
+ComfyUI source read for 0.3.0: **Comfy-Org/ComfyUI master @ `7c78b5641ab2d6cb7f7766a183a8a43a59de0a8b`** (v0.46.0,
+2026-11-26); the test suite also passes against v0.37.0 (`79be670e`).
+
+### 8.1 Forward-bypass LoRA engine (`zqx/patches/bypass_lora.py`)
+
+**Why not `add_weight_wrapper` on quantized models.**  `comfy/ops.py::cast_bias_weight` copies the weight when the
+module has `weight_function` entries, dequantizes a `QuantizedTensor` and applies every function to the dense weight,
+on every forward.  `MixedPrecisionOps.Linear.forward` takes the quantized (int8 / fp8 / ConvRot) matmul only when
+`len(self.weight_function) == 0 and len(self.bias_function) == 0`.  A runtime LoRA (`runtime_lora.py`, unchanged)
+therefore turns every patched layer of an int8 model into a dense bf16 matmul with a freshly built ΔW.  Core hook
+keyframes are not an alternative under Dynamic VRAM (`ModelPatcherDynamic.patch_hook_weight_to_device` raises
+"Hooks not implemented in ModelPatcherDynamic").
+
+**Mechanism.**  `out = f(x) + Σ_rows scale_row · h_row(x)`.  `f` is the module's own forward (quantized fast path,
+`weight_function` stays empty); `h` is the adapter's own bypass component (`LoRAAdapter.h`, `LoHaAdapter.h`,
+`LoKrAdapter.h`; the attributes `BypassForwardHook.__init__` sets are set on a per-registry copy, `multiplier = 1`, the
+schedule scale is applied outside `h`).  One forward wrapper per module applies every row and slice:
+* output-side slices (offset on dim 0, e.g. Z-Image `to_q/to_k/to_v` → `attention.qkv`, `comfy/utils.py::
+  z_image_to_diffusers`): `out[..., start:start+len] += s·h(x)` (channel dim for convs).  Core
+  `load_bypass_lora_for_models` skips such tuple keys ("not in model state_dict");
+* `diff` patches: bias diff → `out += s·Δb` (sliced), weight diff → `out += s·F.linear(x, ΔW)` (one warning per LoRA);
+* refused with the key / LoRA name: DoRA (`dora_scale`), weight-conversion functions, `set` patches, adapters without
+  an additive form (OFT / BOFT transform the output with `g`, GLoRA overrides `bypass_forward`), `reshape_weight`,
+  dim-1 slices, parameters of non-Linear/Conv modules.
+
+Per row the scale is published by a DIFFUSION_MODEL wrapper built like `RuntimeLoraPatch.wrapper` (σ from
+`sigma_from_transformer_options`, `cond_or_uncond`, batch size): a float, or a (B,) vector when chunks need different
+scales (uncond factor); the module broadcasts it over the batch dimension (both models keep batch first; a mismatch
+raises).  Scale 0 skips the row's compute.  Engine state also holds an **active-rows override** (other wrappers run the
+model with a subset of rows) and an **activation-capture hook** (each bypassed module passes its input to a recorder).
+A bypassed module that runs with no published state raises.  Adapter tensors are moved to
+`get_torch_device()` once per inject (per-inject copies, dropped on eject; dtype rule of `BypassForwardHook.inject`).
+
+**Lifecycle (the eject-order trap).**  `ModelPatcher.eject_model()` iterates `self.injections` in insertion order, not
+in reverse.  Two injections that both replace `module.forward` therefore restore in the wrong order (the first restores
+the original under the second's wrapper; the second then re-installs the first's wrapper).  The engine avoids it by
+never stacking: every ZQX bypass node reads the registry (immutable tuple of rows) from the incoming patcher, builds a
+**new** registry (old rows + new rows) and a new engine, clones the patcher and *replaces* both the injection
+(`zqx_bypass_lora`) and the wrapper (`zqx_bypass_lora`).  The incoming patcher is never modified (two samplers can share
+a chain).  Inject stores whether `forward` / `comfy_force_forward` were instance attributes and their exact objects;
+eject restores them by identity (or deletes the instance attribute).  A module whose forward was already replaced by
+someone else (e.g. core `LoraLoaderBypass` upstream) is refused at inject; one replaced on top of ours is reported at
+eject.  **Stacking with core LoraLoaderBypass on the same module is unsupported.**  A clone of an injected patcher
+inherits `is_injected = True`; eject of a never-injected engine is a no-op, so ComfyUI's `use_ejected` /
+`partially_load` sequence re-injects correctly (tested).

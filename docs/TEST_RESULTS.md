@@ -54,6 +54,20 @@ KSampler, SamplerCustomAdvanced and LatentUpscaleBy, and reload the LoRA file wr
 | Pose Bank | — | tag and aspect filtering, determinism in the seed, error when nothing matches; node crops to the output size | — |
 | Chained patches (`test_combo.py`) | — | every multi-pass patch chained (spatial LoRA, LoRA guidance, PAG, steering, CADS, reference attention frame / matched) in two install orders, both models, txt2img + img2img: runs, finite, deterministic; the reference capture is bitwise unchanged when steering or PAG are installed before *or* after it; pass-stack rules | compute cost of long chains on real models |
 
+### Added in 0.3.0
+
+Environment: CPU (Apple M-series, run on the Mac; tiny models only), Python 3.12.11, torch 2.14.0, pytest 9.1.1,
+ComfyUI master **`7c78b5641ab2d6cb7f7766a183a8a43a59de0a8b`** (v0.46.0, 2026-11-26) with comfy-kitchen 0.2.42 /
+comfy-aimdo 0.6.0, and ComfyUI v0.37.0 (`79be670e`), run on 2026-11-27.
+
+```
+COMFYUI_PATH=/path/to/ComfyUI python -m pytest tests/ -q      ->  164 passed (master and v0.37.0)
+```
+
+| Component / node | Source | Tests passed | NOT verifiable on CPU / here |
+|---|---|---|---|
+| Bypass LoRA engine | ComfyUI `weight_adapter/bypass.py` additive form | `test_bypass_lora`: constant scale == merged weight (`comfy.lora.calculate_weight`) for Linear and LoCon Conv2d (≤ 1e-5); fused-qkv toy: q/k/v rows at different scales == merged slices, a single active row leaves the other slices **bitwise** unchanged; scale 0 (scalar and all-zero vector) never calls `h`; per-chunk scale vectors == per-row merged weights, batch mismatch raises; active-rows override (subset / empty == base bitwise) and the capture hook (receives the module input object); bias diff (sliced) and weight diff (one warning per LoRA); DoRA (error names the LoRA file), function keys (error names the key), `set` patches refused; no published state raises; eject restores `forward` / `comfy_force_forward` by identity, a foreign forward is refused; **real tiny models through the sampler**: bypass == `LoraLoaderModelOnly` (Qwen, Z-Image incl. fused qkv offsets, ≤ 2e-5), `weight_function` / `bias_function` empty on every bypassed module; two chained installs: one injection + one wrapper key, incoming registry unchanged, switching between the two patchers and back is bitwise reproducible, installing on a loaded/injected patcher works, after unload every module's `forward` / `comfy_force_forward` is restored by identity | int8 ConvRot speed and equality on GPU (quantized matmul paths need CUDA); Dynamic VRAM (`ModelPatcherDynamic` reroutes to `ModelPatcher` on CPU) |
+
 ## Tolerances (why not bitwise everywhere)
 * Rotation composition: angles are computed in float32 by ComfyUI's `rope()`; |pos·ω| up to ~70 rad → ~5e-5 absolute.
 * Patched attention vs float64 oracle and vs QIE-native: different summation order of SDPA/einsum in float32, 2e-5.

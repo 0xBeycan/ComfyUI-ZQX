@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 — unreleased (branch `feat/experimental-batch-2`)
+Tested against ComfyUI master `7c78b564` (v0.46.0) and v0.37.0.
+
+Engine:
+- **Forward-bypass LoRA engine** (`zqx/patches/bypass_lora.py`): out = f(x) + Σ scale·h(x) with `weight_function` left
+  empty, so int8 / fp8 / ConvRot layers keep their quantized matmul and Dynamic VRAM works (no hooks).  Fused-qkv
+  offsets, several adapters per module, bias / weight `diff` patches, per-chunk scale vectors, active-rows override,
+  activation-capture hook; one injection + one wrapper key replaced as a pair (eject-order safe).  Existing nodes and
+  `runtime_lora.py` are unchanged.
+
 ## 0.2.0 — 2026-09-28
 Renamed to **ComfyUI-ZQX**; menu categories are now `ZQX/attention`, `ZQX/lora`, `ZQX/guidance`, `ZQX/model-edit`,
 `ZQX/sampling`, `ZQX/scoring`, `ZQX/tools` (node ids unchanged, saved workflows keep working).
