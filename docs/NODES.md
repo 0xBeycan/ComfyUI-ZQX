@@ -743,6 +743,49 @@ interpretation; patch-level hard switching can create seams late in sampling (na
 
 ---
 
+## 25. ZQX Token Replace Reference
+
+**What it does:** in the **early** steps (σ > `tau_sigma`) the subject is pasted in at the token level: the target's
+image tokens inside `target_mask` are replaced, in the selected blocks, by the hidden states of a **reference branch**
+inside `ref_mask`.  The reference branch is the model on the reference latent noised to the same σ,
+x_ref(σ) = (1 − σ)·x0_ref + σ·ε_ref with a fixed ε_ref (the reference input of ZQX Reference Attention), same timestep,
+same conditioning (cond / uncond rows each with their own), batch-expanded — an extra forward per step.  Replaced
+tokens keep the **target's** positions (RoPE is applied inside attention).  Below `tau_sigma` nothing happens; chain
+**ZQX Reference Attention** for the later phase (the paper's late stage is reference tokens as extra keys).
+
+Mapping: the reference region is moved by the rounded offset between the two mask centroids on the token grids; a
+target token inside `target_mask` takes the reference token at its position − offset when that one is inside the
+reference grid and inside `ref_mask`.  Patch perturbation (paper §3.4): `shuffle_window` shuffles the reference tokens
+randomly inside non-overlapping w×w windows (per step, seeded); `mask_morph_px` dilates (> 0) or erodes (< 0) both
+masks before they are resized to the token grid (area average ≥ 0.5 → token inside).
+
+| Input | Default | Tooltip / meaning |
+|---|---|---|
+| `model` | — | Z-Image or Qwen-Image model. |
+| `ref_latent` | — | VAE-encoded reference image (batch 1). |
+| `ref_mask` | — | Subject region in the reference image. |
+| `tau_sigma` | 0.8 | Replace while σ > tau_sigma (paper: τ = 80 % of the steps, i.e. the first 20 %). **Scan it** (ZQX Sigmas To Text). |
+| `blocks` | all | Main blocks whose output tokens are replaced (`all` or e.g. `0-19`). |
+| `shuffle_window` | 3 | Local shuffle window of the reference tokens (paper: 3×3); 0 = off. |
+| `mask_morph_px` | 5 | Morphology on both masks in mask pixels: > 0 dilate, < 0 erode, 0 off (paper: 5 px kernel; the paper does not say in which resolution). |
+| `ref_traj` | forward_noise | How the reference branch is noised (the paper inverts the reference; not implemented). |
+| `ref_loras_off` | on | Switch the ZQX bypass LoRA rows off in the reference branch (active-rows override; merged LoRAs cannot be switched off). |
+| `target_mask` (optional) | — | Where the subject goes in the generated image; empty = `ref_mask` (then reference and target latents need the same size). |
+| `seed` (optional) | 0 | Seed of ε_ref and the shuffle. |
+
+**Outputs:** `model`; `report` (STRING) — reference token grid, tokens inside `ref_mask`, settings, cost.
+
+**Source:** Personalize Anything (arXiv 2503.12590, §3.3–3.4), official code `fenghora/personalize-anything`
+(read).  **Deviation:** the official code replaces the attention *input* of the target row (q/k/v projections); here
+the block *output* tokens are replaced through `patches["double_block"]` (the hook both Qwen-Image and Z-Image provide),
+so the next block's whole input carries the reference tokens.
+
+**Start (ZIT 8 steps):** tau_sigma 0.8 (replaces at σ 1.0, 0.955, 0.9, 0.833), blocks all, shuffle 3, morph 5; then
+scan tau 0.9 / 0.85 / 0.75.  **Risks:** copies the reference pose / lighting inside the mask (that is the point early,
+too strong if tau is low); hard mask edges; 2× compute in the replacement steps.
+
+---
+
 ## A/B test plan
 
 General rules:

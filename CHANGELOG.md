@@ -21,6 +21,9 @@ New nodes:
   for core `ZImageControlPatch` / `DiffSynthCnetPatch`.
 - **ZQX LoRA Output Gating**: LoRAtorio / LoRA Composite / LoRA Switch over the bypass rows (per-patch SoftMin of
   the cosine similarity to the base, CFG re-centring, optional face bias); registered outside the bypass σ wrapper.
+- **ZQX Token Replace Reference** (Personalize Anything, arXiv 2503.12590): early-step token replacement from a noised
+  reference branch (reference input reused from Reference Attention), local shuffle, mask morphology, LoRA rows off in
+  the reference branch.
 
 Changes (existing modes / defaults byte-identical, new inputs optional):
 - ZQX LoRA Arithmetic: new mode `norm_cap` (‖ΔW₂‖ ≤ λ‖ΔW₁‖ per weight) and optional input `norm_cap_scope`

@@ -11,7 +11,7 @@ by the tests in `tests/`.
 | `patches["attn1_patch"]` | `qwen_image/model.py::Attention.forward` | joint q/k/v (B,H,N,D) **after QK-norm, before RoPE**, `pe`, `img_slice=[txt, txt+img]` | Qwen only; the returned `attn_mask` is *not* used by the attention call (the additive mask is built before the patch), so it cannot add keys with a bias. Not used. |
 | `transformer_options["optimized_attention_override"]` | `ldm/modules/attention.py::wrap_attn` | `(func, q, k, v, heads, mask, skip_reshape=True, transformer_options=…)` for **every** attention call, post-RoPE, after `AttentionTensorContainer`s are unwrapped | Works for Qwen **and** Z-Image (the only per-attention hook Z-Image has). **Used** for reference capture/inject; chains to a previously installed override. |
 | `patches_replace["dit"]` (`("double_block", i)`) | `qwen_image/model.py::_forward` | whole-block replacement | Qwen only; NextDiT (Z-Image) has no `patches_replace` → core `SkipLayerGuidanceDiT` cannot work on Z-Image. Not used. |
-| `patches["double_block"]` | both models (Qwen after each double block, Z-Image after each main layer with `img` = image part) | block output hidden states | **Used** by Activation Steering (Qwen expects both `img` and `txt` back). |
+| `patches["double_block"]` | both models (Qwen after each double block, Z-Image after each main layer with `img` = image part) | block output hidden states | **Used** by Activation Steering and Token Replace Reference (Qwen expects both `img` and `txt` back). |
 | `patches["post_input"]`, `patches["noise_refiner"]` | both models | embeddings / refiner outputs | `noise_refiner`: **used** only by the ControlNet patch wrapper (below). |
 | ControlNet patch wrapper (replaces list entries of `patches["noise_refiner"]` / `patches["double_block"]` on a clone) | `comfy_extras/nodes_model_patch.py::ZImageControlPatch` (same object in both lists, pops `img`, in-place add), `DiffSynthCnetPatch` (double_block, in-place add, returns `img`); `in_sigma_range` | the patch's call with `kwargs["img"]` | **Used** by ZQX ControlNet Schedule: calls the inner patch, rescales `img_after − img_before` by f(σ) (and the optional per-token cap), writes back in place; `to` / `models` / `cleanup` delegate to the inner patch. |
 | PyTorch `register_forward_hook` on Linear modules | any | per-call module output | **Used** by Spatial LoRA, registered only for the duration of one model call and removed in `finally`. |
@@ -311,3 +311,12 @@ so capture hooks of outer activation patches do not record them.  The combinatio
 the denoised output is affine in it), in (B, C, H, W) via the adapter's `spatial` view (Qwen 5-D → 4-D).  Cosine
 similarity per 2×2 patch of the channel mean = per model token (patch size 2), weights upsampled back by repetition.
 Switch mode runs only the selected branch (+ base when the uncond chunk is re-centred).
+
+### 8.6 Token Replace Reference (`core/token_replace.py`, `patches/token_replace.py`)
+Same two-pass structure as Reference Attention / Steering: the reference branch is a `foreign` pass (other image) in
+which the `double_block` patch records `img[:, :n_img_ref]` per selected block; the real forward replaces
+`img[:, t_idx] = ref[:, perm[r_idx]]` (a new tensor is returned, like steering).  The reference input comes from
+`ReferenceAttentionPatch._ref_input` (process_latent_in → noise_scaling(σ, ε_fixed) → calculate_input, batch-expanded,
+same timestep tensor), so the two nodes noise the reference identically.  The engine's active-rows override switches
+the bypass rows off around the reference pass only.  With target input == reference input the replacement is the
+identity and the output equals the unpatched model (tested), i.e. the hidden-state capture lines up with the target.

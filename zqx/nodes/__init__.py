@@ -1,4 +1,4 @@
-from .attention_nodes import ZQXReferenceAttention
+from .attention_nodes import ZQXReferenceAttention, ZQXTokenReplaceReference
 from .edit_nodes import ZQXActivationSteering, ZQXUCETextEdit
 from .lora_nodes import (ZQXKLoRA, ZQXLoRAArithmetic, ZQXLoRACommonSubspace, ZQXLoRAConflictReport, ZQXLoRAGuidance,
                          ZQXLoRAOutputGating, ZQXLoRASurgery, ZQXNPLoRAMerge, ZQXScheduledLoRA, ZQXScheduledLoRABypass,
@@ -12,6 +12,7 @@ from .tool_nodes import ZQXPoseBank
 _NODES = [
     # attention / identity
     (ZQXReferenceAttention, "ZQX Reference Attention (identity)"),
+    (ZQXTokenReplaceReference, "ZQX Token Replace Reference"),
     # LoRA
     (ZQXScheduledLoRA, "ZQX Scheduled LoRA (sigma / block)"),
     (ZQXScheduledLoRABypass, "ZQX Scheduled LoRA (Bypass)"),

@@ -62,3 +62,68 @@ class ZQXReferenceAttention:
                             key_mask=None if key_mask is None else key_mask.clone())
         m, _ = install(model, cfg)
         return (m,)
+
+
+class ZQXTokenReplaceReference:
+    DESCRIPTION = ("Token replacement from a reference image in the early steps (Personalize Anything, arXiv 2503.12590): "
+                   "while sigma > tau_sigma, the target's image tokens inside target_mask are replaced, in the selected "
+                   "blocks, by the hidden states of a reference branch (the reference latent noised to the same sigma) "
+                   "inside ref_mask. Replaced tokens keep the target's positions (RoPE is applied inside attention). Below "
+                   "tau_sigma nothing happens; chain ZQX Reference Attention for the later steps.")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        from ..patches.token_replace import REF_TRAJ
+        return {
+            "required": {
+                "model": ("MODEL",),
+                "ref_latent": ("LATENT", {"tooltip": "VAE-encoded reference image (batch 1)."}),
+                "ref_mask": ("MASK", {"tooltip": "Subject region in the reference image (resized to its token grid, area "
+                                                 "average >= 0.5)."}),
+                "tau_sigma": sigma_input(0.8, "Replace while sigma > tau_sigma (paper: the first 20 % of the steps). Scan "
+                                              "it: ZQX Sigmas To Text shows your schedule."),
+                "blocks": ("STRING", {"default": "all", "tooltip": "Main blocks whose output tokens are replaced, e.g. "
+                                                                   "'all' or '0-19'."}),
+                "shuffle_window": ("INT", {"default": 3, "min": 0, "max": 16,
+                                           "tooltip": "Random local shuffle of the reference tokens inside non-overlapping "
+                                                      "w x w token windows (paper: 3); 0 = off."}),
+                "mask_morph_px": ("INT", {"default": 5, "min": -128, "max": 128,
+                                          "tooltip": "Morphology on both masks in mask pixels before resizing to tokens: "
+                                                     "> 0 dilates, < 0 erodes (paper: 5 px kernel), 0 = off."}),
+                "ref_traj": (REF_TRAJ, {"default": "forward_noise",
+                                        "tooltip": "forward_noise: x_ref(sigma) = (1 - sigma) x0_ref + sigma eps_ref with a "
+                                                   "fixed eps_ref (the paper inverts the reference; not implemented)."}),
+                "ref_loras_off": ("BOOLEAN", {"default": True,
+                                              "tooltip": "Switch the ZQX bypass LoRA rows off in the reference branch "
+                                                         "(merged LoRAs cannot be switched off)."}),
+            },
+            "optional": {
+                "target_mask": ("MASK", {"tooltip": "Where the subject goes in the generated image. Empty = same as "
+                                                    "ref_mask (same latent size needed). The reference region is moved by "
+                                                    "the offset between the two mask centroids."}),
+                "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff,
+                                 "tooltip": "Seed of eps_ref and of the shuffle."}),
+            },
+        }
+
+    RETURN_TYPES = ("MODEL", "STRING")
+    RETURN_NAMES = ("model", "report")
+    FUNCTION = "apply"
+    CATEGORY = CAT_ATTENTION
+
+    def apply(self, model, ref_latent, ref_mask, tau_sigma, blocks, shuffle_window, mask_morph_px, ref_traj,
+              ref_loras_off, target_mask=None, seed=0):
+        from ..core.token_replace import token_mask
+        from ..patches.token_replace import install as install_tr
+        ref = ref_latent["samples"]
+        m, patch = install_tr(model, ref_latent=ref.clone(), ref_mask=ref_mask.clone(),
+                              target_mask=None if target_mask is None else target_mask.clone(), tau_sigma=tau_sigma,
+                              blocks=blocks, shuffle_window=shuffle_window, mask_morph_px=mask_morph_px,
+                              ref_traj=ref_traj, ref_loras_off=ref_loras_off, seed=seed)
+        p = patch.adapter.patch_size
+        hr, wr = -(-ref.shape[-2] // p), -(-ref.shape[-1] // p)
+        n_ref = int(token_mask(patch.ref_mask, hr, wr).sum())
+        lines = [f"reference token grid {hr}x{wr}, {n_ref} tokens inside ref_mask (after morphology {mask_morph_px} px)",
+                 f"replace while sigma > {tau_sigma:g}; blocks {blocks}; shuffle window {shuffle_window}; "
+                 f"ref LoRA rows {'off' if ref_loras_off else 'on'}; cost: 2 forwards per step above tau_sigma"]
+        return (m, "\n".join(lines))
