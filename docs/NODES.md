@@ -786,6 +786,61 @@ too strong if tau is low); hard mask edges; 2× compute in the replacement steps
 
 ---
 
+## 26. ZQX Face Crop / ZQX Face Paste / ZQX Scorer Gate (identity pass on a face crop)
+
+**What they do:** run an identity editor (Qwen-Image-Edit 2511, optionally with a head-swap LoRA) on a **~1 MP crop
+of the face** instead of the whole scene, paste the result back, refine the whole image at low denoise, and keep it
+only if ArcFace says the identity matches.  Example: `examples/qie2511_face_identity_pass_api.json`.
+
+**ZQX Face Crop** — detects the largest face with InsightFace (the same loader and model folder as the ZQX Face scorer),
+takes a square box of side max(face w, h)·(1 + 2·padding) centred on the face (shifted to stay inside the image,
+clamped to its size) and resizes it so its area is ~`target_megapixels` with **both sides multiples of 16** (QIE 2511:
+VAE ÷8, patch 2).
+
+| Input | Default | Tooltip / meaning |
+|---|---|---|
+| `image` | — | Scene image (batch 1). |
+| `model_name` | buffalo_l | InsightFace pack in `models/insightface/models/` (`buffalo_l` / `antelopev2`). |
+| `provider` | CUDA | ONNX runtime provider. |
+| `padding` | 0.6 | Box side = max(face w, h)·(1 + 2·padding); 0.6 includes hair and neck. |
+| `target_megapixels` | 1.0 | Area of the output crop (sides % 16). 0 = no resize: the box itself is rounded down to multiples of 16, and a crop → paste round trip is bitwise lossless. |
+
+Outputs: `crop` (IMAGE), `crop_info` (`ZQX_CROP_INFO`: box, image size, output size, face bbox, padding, megapixels),
+`report` (STRING).  No face → error.
+
+**ZQX Face Paste** — resizes the edited crop to the box (area down / bicubic up), optionally matches its per-channel
+mean / std to the original crop in **CIE Lab** (sRGB, D65), and blends out = orig + m·(edit − orig) with a linear
+border feather m (an unedited crop is restored exactly).
+
+| Input | Default | Tooltip / meaning |
+|---|---|---|
+| `image` | — | The full image the crop came from (size checked against CROP_INFO). |
+| `edited` | — | The edited crop (any size). |
+| `crop_info` | — | From ZQX Face Crop. |
+| `feather` | 32 | Width in px of the linear blend at the crop border (0 = hard paste). |
+| `color_match` | on | Lab mean / std match of the edit to the original crop before blending. |
+
+Outputs: `image`, `paste_mask` (MASK, the blend weights in image space — usable for a masked refine).
+
+**ZQX Scorer Gate** — per batch item, outputs `candidate` if a scorer metric (e.g. `face_identity` = ArcFace cosine to
+the reference from ZQX Scorer: Face) is ≥ `threshold`, otherwise `fallback`.  Inputs: `candidate`, `fallback` (batch 1
+or the candidate's), `scorer`, `metric` (default `face_identity`), `threshold` (0.5).  Outputs: `image`, `all_passed`
+(BOOLEAN), `report` (STRING with every score).
+
+**Example workflow** (`qie2511_face_identity_pass_api.json`): scene + passport reference → Face Crop → QIE 2511:
+`TextEncodeQwenImageEditPlus` (vision tokens of Picture 1 = crop, Picture 2 = passport; no VAE, so the latents are not
+resized to 1 MP) + two `ReferenceLatent` (VAE-encoded crop and passport) + `FluxKontextMultiReferenceLatentMethod`
+(`index_timestep_zero`, the 2511 convention) → KSampler on the crop latent → Face Paste → low-denoise (0.25) Z-Image
+Turbo refine → Scorer Gate against the passport (fallback: the original scene).  **Head-swap LoRAs: BFS (and similar)
+versions differ in the input order they were trained with (face reference as Picture 1 or as Picture 2) — check the
+LoRA's model card and swap `image1` / `image2` and the two ReferenceLatent nodes accordingly.**  The scene's sides
+should be multiples of 16 (the gate compares same-size images).
+
+**Risks:** QIE edits the colour / light of the crop (colour match helps); the seam at the box border (feather; the
+low-denoise refine blends it); detection on small faces.  Untested on real models.
+
+---
+
 ## A/B test plan
 
 General rules:

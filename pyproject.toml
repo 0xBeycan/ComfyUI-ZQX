@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-zqx"
 description = "ZQX: training-free nodes for Z-Image Turbo, Qwen-Image 2512 and Qwen-Image-Edit 2511 against the scene-level AI look while keeping identity: reference attention, scheduled / spatial / guided LoRAs, K-LoRA, LoRA arithmetic and surgery, identity-safe realism LoRA scan, seed search with face scoring, pose bank, CADS, steering, UCE, DiT PAG."
-version = "0.2.0"
+version = "0.3.0"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = []

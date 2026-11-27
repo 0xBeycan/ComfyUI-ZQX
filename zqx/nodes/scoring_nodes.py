@@ -220,3 +220,41 @@ def make_renderer(positive, negative, latent, vae, seeds, steps, cfg, sampler_na
         return torch.cat(imgs)
 
     return render
+
+
+class ZQXScorerGate:
+    DESCRIPTION = ("Gate on a scorer metric: per batch item, outputs the candidate image if the metric (e.g. "
+                   "face_identity of the ZQX Face scorer = ArcFace cosine to the reference) is >= threshold, otherwise "
+                   "the fallback image. Reports the scores.")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "candidate": ("IMAGE", {"tooltip": "Images to check (e.g. the face-swapped and refined result)."}),
+            "fallback": ("IMAGE", {"tooltip": "Used where the candidate fails (batch 1 or the candidate's batch)."}),
+            "scorer": (SCORER,),
+            "metric": ("STRING", {"default": "face_identity", "tooltip": "Metric name of the scorer."}),
+            "threshold": ("FLOAT", {"default": 0.5, "min": -10.0, "max": 10.0, "step": 0.01}),
+        }}
+
+    RETURN_TYPES = ("IMAGE", "BOOLEAN", "STRING")
+    RETURN_NAMES = ("image", "all_passed", "report")
+    FUNCTION = "gate"
+    CATEGORY = CAT_SCORING
+
+    def gate(self, candidate, fallback, scorer, metric, threshold):
+        mets = scorer.metrics(candidate)
+        if metric not in mets:
+            raise ValueError(f"ZQX Scorer Gate: metric {metric!r} not produced by the scorer (has {sorted(mets)})")
+        v = mets[metric].float()
+        b = candidate.shape[0]
+        if fallback.shape[0] not in (1, b):
+            raise ValueError("ZQX Scorer Gate: fallback batch must be 1 or equal to the candidate batch")
+        if tuple(fallback.shape[1:]) != tuple(candidate.shape[1:]):
+            raise ValueError("ZQX Scorer Gate: candidate and fallback images must have the same size")
+        ok = v >= threshold
+        fb = fallback.expand(b, -1, -1, -1) if fallback.shape[0] == 1 else fallback
+        out = torch.where(ok.view(-1, 1, 1, 1).to(candidate.device), candidate, fb.to(candidate.device))
+        lines = [f"{metric} >= {threshold:g}: " + ", ".join(f"#{i} {float(x):.4f} {'pass' if o else 'FAIL -> fallback'}"
+                                                      for i, (x, o) in enumerate(zip(v.tolist(), ok.tolist())))]
+        return (out, bool(ok.all()), "\n".join(lines))

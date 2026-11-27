@@ -62,6 +62,14 @@ def to_bgr_uint8(img: torch.Tensor) -> np.ndarray:
     return np.ascontiguousarray(a[..., ::-1])
 
 
+def largest_face(analyzer, img: torch.Tensor):
+    """Largest face InsightFace finds in one (H, W, 3) image in [0, 1], or None."""
+    faces = analyzer.get(to_bgr_uint8(img))
+    if not faces:
+        return None
+    return max(faces, key=lambda f: float((f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])))
+
+
 class FaceScorer(Scorer):
     """InsightFace-based face metrics (largest detected face):
       face_found     1 if a face was detected, else 0
@@ -96,10 +104,7 @@ class FaceScorer(Scorer):
         return torch.as_tensor(np.asarray(e), dtype=torch.float32)
 
     def _largest(self, img):
-        faces = self.analyzer.get(to_bgr_uint8(img))
-        if not faces:
-            return None
-        return max(faces, key=lambda f: float((f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])))
+        return largest_face(self.analyzer, img)
 
     def metrics(self, images):
         b, h, w, _ = images.shape

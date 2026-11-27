@@ -6,8 +6,8 @@ from .lora_nodes import (ZQXKLoRA, ZQXLoRAArithmetic, ZQXLoRACommonSubspace, ZQX
 from .sampling_nodes import (ZQXBlockSpec, ZQXCADS, ZQXControlNetSchedule, ZQXDiTPAG, ZQXLowFreqNoise,
                              ZQXSigmaSplitGuider, ZQXSigmasToText)
 from .scoring_nodes import (ZQXRealismLoRAAblation, ZQXScorerBackgroundSharpness, ZQXScorerClipSimilarity,
-                            ZQXScorerCombine, ZQXScorerFace, ZQXSeedSearch)
-from .tool_nodes import ZQXPoseBank
+                            ZQXScorerCombine, ZQXScorerFace, ZQXScorerGate, ZQXSeedSearch)
+from .tool_nodes import ZQXFaceCrop, ZQXFacePaste, ZQXPoseBank
 
 _NODES = [
     # attention / identity
@@ -44,8 +44,11 @@ _NODES = [
     (ZQXScorerClipSimilarity, "ZQX Scorer: CLIP Similarity"),
     (ZQXScorerBackgroundSharpness, "ZQX Scorer: Background Sharpness"),
     (ZQXScorerCombine, "ZQX Scorer: Combine"),
+    (ZQXScorerGate, "ZQX Scorer Gate"),
     # tools
     (ZQXPoseBank, "ZQX Pose Bank"),
+    (ZQXFaceCrop, "ZQX Face Crop"),
+    (ZQXFacePaste, "ZQX Face Paste"),
     (ZQXSigmasToText, "ZQX Sigmas To Text"),
     (ZQXBlockSpec, "ZQX Block Spec (ablation)"),
 ]

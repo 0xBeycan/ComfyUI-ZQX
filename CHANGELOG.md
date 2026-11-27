@@ -24,6 +24,9 @@ New nodes:
 - **ZQX Token Replace Reference** (Personalize Anything, arXiv 2503.12590): early-step token replacement from a noised
   reference branch (reference input reused from Reference Attention), local shuffle, mask morphology, LoRA rows off in
   the reference branch.
+- **ZQX Face Crop**, **ZQX Face Paste** (feather, Lab colour match) and **ZQX Scorer Gate** (metric threshold, e.g.
+  ArcFace) for an identity pass on a ~1 MP face crop; example workflow `qie2511_face_identity_pass_api.json`.
+- 209 tests (CPU), static example check for the ZQX nodes.
 
 Changes (existing modes / defaults byte-identical, new inputs optional):
 - ZQX LoRA Arithmetic: new mode `norm_cap` (‖ΔW₂‖ ≤ λ‖ΔW₁‖ per weight) and optional input `norm_cap_scope`

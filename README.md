@@ -11,9 +11,10 @@ two-pass workflow (base pass → latent upscale → img2img with denoise < 1).  
 to break Z-Image Turbo).
 
 > **Status:** the code is tested mathematically on CPU.  The tests use tiny random-weight models built from ComfyUI's
-> *real* model classes, wrapped in the real `ModelPatcher` and driven through the real sampling path (151 tests).  The
-> pack was also run end-to-end on a live ComfyUI server.  **The visual effect on real models has not been verified**;
-> that is the next step, on your side.  Details: [`docs/TEST_RESULTS.md`](docs/TEST_RESULTS.md).
+> *real* model classes, wrapped in the real `ModelPatcher` and driven through the real sampling path (209 tests).  The
+> 0.2.0 pack was also run end-to-end on a live ComfyUI server (the 0.3.0 nodes were not).  **The visual effect on real
+> models has not been verified**, and the 0.3.0 speed / quantized-path claims are unmeasured on GPU; that is the next
+> step, on your side.  Details: [`docs/TEST_RESULTS.md`](docs/TEST_RESULTS.md).
 
 ## Installation
 
@@ -23,7 +24,8 @@ git clone https://github.com/0xBeycan/ComfyUI-ZQX
 # no extra dependencies (torch and safetensors ship with ComfyUI)
 # optional, only for the Face scorer: pip install insightface onnxruntime-gpu  (+ models/insightface/models/buffalo_l)
 ```
-Tested against ComfyUI `8d534945ebd53cff61e8def81757c6a6c1b9cf2d` (2026-09-27).
+Tested against ComfyUI master `7c78b5641ab2d6cb7f7766a183a8a43a59de0a8b` (v0.46.0, 2026-11-26) and v0.44.0; 0.2.0 was
+tested against `8d534945ebd53cff61e8def81757c6a6c1b9cf2d` (2026-09-27).
 
 ## Nodes (summary)
 
@@ -55,6 +57,7 @@ All parameters, per-model starting values and risks: [`docs/NODES.md`](docs/NODE
 | **ZQX Activation Steering** | Shift image hidden states by alpha·(h_towards − h_away) from two contrast prompts | ActAdd (2308.10248) | alpha 0.3–0.8, mid block, σ 1.0→0.7 | same | 3× compute in the window |
 | **ZQX UCE Text Edit** | Closed-form edit of the text input projection: a concept prompt now means another one | UCE (2308.14761) | lam 0.5, strength 0.5 | same | small effect (the AI look is a default mode, not a word) |
 | **ZQX Perturbed Attention Guidance (DiT)** | PAG for Qwen-Image and Z-Image (core PAG is UNet-only), works at CFG 1 | PAG (2403.17377) | scale 1.0, mid block | scale 0.5 (× cfg) | may increase the polished look |
+| **ZQX Face Crop** / **Face Paste** / **Scorer Gate** | Identity pass on a ~1 MP face crop (QIE 2511, sides % 16), paste back with feather + Lab colour match, ArcFace gate | InsightFace (as the Face scorer) | padding 0.6, 1 MP, feather 32 | QIE 2511 on the crop | colour / light shift of the edit; seams |
 | **ZQX Sigmas To Text** | Prints the sigmas of a schedule (for choosing windows) | — | — | — | — |
 | **ZQX Block Spec (ablation)** | Builds block-list / block-weight strings for block ablations | Stable Flow / FreeFlux protocol | — | — | — |
 
@@ -79,6 +82,9 @@ models:
 * `zit_realism_ablation_api.json` — identity-safe realism LoRA scan.
 * `zit_model_edits_api.json` — LoRA Guidance, Activation Steering, UCE, DiT PAG.
 * `lora_file_tools_api.json` — LoRA Surgery, LoRA Common Subspace.
+* `qie2511_face_identity_pass_api.json` — scene + passport → Face Crop → Qwen-Image-Edit 2511 (TextEncodeQwenImageEditPlus
+  + ReferenceLatent) → Face Paste → low-denoise Z-Image refine → ArcFace Scorer Gate.  Head-swap LoRA versions differ in
+  their input order; see NODES §26.
 
 `python examples/build_examples.py` regenerates them.
 

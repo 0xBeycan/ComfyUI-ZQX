@@ -1,0 +1,422 @@
+{
+ "1": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "scene.png"
+  }
+ },
+ "2": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "passport_reference.png"
+  }
+ },
+ "3": {
+  "class_type": "ZQXFaceCrop",
+  "inputs": {
+   "image": [
+    "1",
+    0
+   ],
+   "model_name": "buffalo_l",
+   "provider": "CUDA",
+   "padding": 0.6,
+   "target_megapixels": 1.0
+  }
+ },
+ "10": {
+  "class_type": "UNETLoader",
+  "inputs": {
+   "unet_name": "qwen_image_edit_2511_bf16.safetensors",
+   "weight_dtype": "default"
+  }
+ },
+ "11": {
+  "class_type": "CLIPLoader",
+  "inputs": {
+   "clip_name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+   "type": "qwen_image",
+   "device": "default"
+  }
+ },
+ "12": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "qwen_image_vae.safetensors"
+  }
+ },
+ "13": {
+  "class_type": "LoraLoaderModelOnly",
+  "inputs": {
+   "model": [
+    "10",
+    0
+   ],
+   "lora_name": "my_headswap_qie2511.safetensors",
+   "strength_model": 1.0
+  }
+ },
+ "14": {
+  "class_type": "ModelSamplingAuraFlow",
+  "inputs": {
+   "model": [
+    "13",
+    0
+   ],
+   "shift": 3.1
+  }
+ },
+ "15": {
+  "class_type": "TextEncodeQwenImageEditPlus",
+  "inputs": {
+   "clip": [
+    "11",
+    0
+   ],
+   "prompt": "Replace the face and head in Picture 1 with the person from Picture 2, keep the pose, expression, lighting, hair style and background of Picture 1, photorealistic",
+   "image1": [
+    "3",
+    0
+   ],
+   "image2": [
+    "2",
+    0
+   ]
+  }
+ },
+ "16": {
+  "class_type": "TextEncodeQwenImageEditPlus",
+  "inputs": {
+   "clip": [
+    "11",
+    0
+   ],
+   "prompt": "",
+   "image1": [
+    "3",
+    0
+   ],
+   "image2": [
+    "2",
+    0
+   ]
+  }
+ },
+ "17": {
+  "class_type": "VAEEncode",
+  "inputs": {
+   "pixels": [
+    "3",
+    0
+   ],
+   "vae": [
+    "12",
+    0
+   ]
+  }
+ },
+ "18": {
+  "class_type": "ImageScaleToTotalPixels",
+  "inputs": {
+   "image": [
+    "2",
+    0
+   ],
+   "upscale_method": "lanczos",
+   "megapixels": 1.0,
+   "resolution_steps": 16
+  }
+ },
+ "19": {
+  "class_type": "VAEEncode",
+  "inputs": {
+   "pixels": [
+    "18",
+    0
+   ],
+   "vae": [
+    "12",
+    0
+   ]
+  }
+ },
+ "20": {
+  "class_type": "ReferenceLatent",
+  "inputs": {
+   "conditioning": [
+    "15",
+    0
+   ],
+   "latent": [
+    "17",
+    0
+   ]
+  }
+ },
+ "21": {
+  "class_type": "ReferenceLatent",
+  "inputs": {
+   "conditioning": [
+    "20",
+    0
+   ],
+   "latent": [
+    "19",
+    0
+   ]
+  }
+ },
+ "22": {
+  "class_type": "ReferenceLatent",
+  "inputs": {
+   "conditioning": [
+    "16",
+    0
+   ],
+   "latent": [
+    "17",
+    0
+   ]
+  }
+ },
+ "23": {
+  "class_type": "ReferenceLatent",
+  "inputs": {
+   "conditioning": [
+    "22",
+    0
+   ],
+   "latent": [
+    "19",
+    0
+   ]
+  }
+ },
+ "24": {
+  "class_type": "FluxKontextMultiReferenceLatentMethod",
+  "inputs": {
+   "conditioning": [
+    "21",
+    0
+   ],
+   "reference_latents_method": "index_timestep_zero"
+  }
+ },
+ "25": {
+  "class_type": "FluxKontextMultiReferenceLatentMethod",
+  "inputs": {
+   "conditioning": [
+    "23",
+    0
+   ],
+   "reference_latents_method": "index_timestep_zero"
+  }
+ },
+ "26": {
+  "class_type": "KSampler",
+  "inputs": {
+   "model": [
+    "14",
+    0
+   ],
+   "seed": 1,
+   "steps": 30,
+   "cfg": 4.0,
+   "sampler_name": "euler",
+   "scheduler": "simple",
+   "positive": [
+    "24",
+    0
+   ],
+   "negative": [
+    "25",
+    0
+   ],
+   "latent_image": [
+    "17",
+    0
+   ],
+   "denoise": 1.0
+  }
+ },
+ "27": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "26",
+    0
+   ],
+   "vae": [
+    "12",
+    0
+   ]
+  }
+ },
+ "28": {
+  "class_type": "ZQXFacePaste",
+  "inputs": {
+   "image": [
+    "1",
+    0
+   ],
+   "edited": [
+    "27",
+    0
+   ],
+   "crop_info": [
+    "3",
+    1
+   ],
+   "feather": 32,
+   "color_match": true
+  }
+ },
+ "30": {
+  "class_type": "UNETLoader",
+  "inputs": {
+   "unet_name": "z_image_turbo_bf16.safetensors",
+   "weight_dtype": "default"
+  }
+ },
+ "31": {
+  "class_type": "CLIPLoader",
+  "inputs": {
+   "clip_name": "qwen_3_4b.safetensors",
+   "type": "lumina2",
+   "device": "default"
+  }
+ },
+ "32": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "ae.safetensors"
+  }
+ },
+ "33": {
+  "class_type": "ModelSamplingAuraFlow",
+  "inputs": {
+   "model": [
+    "30",
+    0
+   ],
+   "shift": 3.0
+  }
+ },
+ "34": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "31",
+    0
+   ],
+   "text": "candid photo, natural skin texture"
+  }
+ },
+ "35": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "clip": [
+    "31",
+    0
+   ],
+   "text": ""
+  }
+ },
+ "36": {
+  "class_type": "VAEEncode",
+  "inputs": {
+   "pixels": [
+    "28",
+    0
+   ],
+   "vae": [
+    "32",
+    0
+   ]
+  }
+ },
+ "37": {
+  "class_type": "KSampler",
+  "inputs": {
+   "model": [
+    "33",
+    0
+   ],
+   "seed": 1,
+   "steps": 8,
+   "cfg": 1.0,
+   "sampler_name": "res_multistep",
+   "scheduler": "simple",
+   "positive": [
+    "34",
+    0
+   ],
+   "negative": [
+    "35",
+    0
+   ],
+   "latent_image": [
+    "36",
+    0
+   ],
+   "denoise": 0.25
+  }
+ },
+ "38": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "37",
+    0
+   ],
+   "vae": [
+    "32",
+    0
+   ]
+  }
+ },
+ "40": {
+  "class_type": "ZQXScorerFace",
+  "inputs": {
+   "model_name": "buffalo_l",
+   "provider": "CUDA",
+   "w_identity": 1.0,
+   "w_off_center": 0.0,
+   "w_head_turn": 0.0,
+   "w_face_found": 0.0,
+   "reference": [
+    "2",
+    0
+   ]
+  }
+ },
+ "41": {
+  "class_type": "ZQXScorerGate",
+  "inputs": {
+   "candidate": [
+    "38",
+    0
+   ],
+   "fallback": [
+    "1",
+    0
+   ],
+   "scorer": [
+    "40",
+    0
+   ],
+   "metric": "face_identity",
+   "threshold": 0.5
+  }
+ },
+ "42": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "images": [
+    "41",
+    0
+   ],
+   "filename_prefix": "zqx_qie_identity_pass"
+  }
+ }
+}

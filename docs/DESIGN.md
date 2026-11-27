@@ -320,3 +320,11 @@ which the `double_block` patch records `img[:, :n_img_ref]` per selected block; 
 same timestep tensor), so the two nodes noise the reference identically.  The engine's active-rows override switches
 the bypass rows off around the reference pass only.  With target input == reference input the replacement is the
 identity and the output equals the unpatched model (tested), i.e. the hidden-state capture lines up with the target.
+
+### 8.7 Face crop / paste (`core/face_crop.py`, `patches/face_tools.py`)
+Detection goes through `scorers.load_insightface` and `scorers.largest_face` (now shared with the Face scorer).  The
+crop box is pure geometry; with `target_megapixels = 0` it is rounded to multiples of 16 and nothing is resampled, so
+crop → paste is the identity (tested bitwise).  Paste writes `orig + m (edit − orig)`: zero edit ⇒ exact restore, and the
+blend weight is exactly the returned mask.  Lab conversion is the standard sRGB → linear → XYZ (D65) → Lab chain in
+float64 (round trip ≤ 1e-6).  The crop-info type is `ZQX_CROP_INFO` (not a bare `CROP_INFO`) so that it cannot be wired
+to other packs' crop structures by accident.
