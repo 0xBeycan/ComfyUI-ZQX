@@ -98,6 +98,11 @@ class ZImageAdapter(ModelAdapter):
         p = self.patch_size
         return ceil_div(x.shape[-2], p), ceil_div(x.shape[-1], p)
 
+    def spatial(self, t: torch.Tensor) -> torch.Tensor:
+        if t.ndim != 4:
+            raise AdapterError(f"ZQX: expected a (B, C, H, W) Z-Image tensor, got {tuple(t.shape)}")
+        return t
+
     def n_pad(self, n_img: int) -> int:
         m = self.dm.pad_tokens_multiple
         return (-n_img) % m if m is not None else 0

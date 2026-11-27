@@ -301,3 +301,13 @@ double_block caller writes back only a returned `img`, and its `img` is a view o
 cap calls the inner patch directly (bitwise identical, tested in the real Z-Image sampler); f = 0 skips the call for
 that forward, which is what the patch itself does outside its own sigma_range (σ is constant within a forward, so
 ZImageControlPatch's per-forward state machine is never cut in half).
+
+### 8.5 LoRA Output Gating (`core/gating.py`, `patches/output_gating.py`)
+The wrapper is inserted into the clone's DIFFUSION_MODEL wrapper dict directly **before** the bypass key (outer); a
+downstream bypass node re-adds its key at the end, so the order survives chaining.  At call time it takes the engine
+whose σ wrapper runs in this call (`engine_from_transformer_options`), groups its rows by LoRA name and runs each
+branch with `engine.active_rows(...)`; branches other than the joint (= normal model) are pushed as `variant` passes,
+so capture hooks of outer activation patches do not record them.  The combination works on the model output (velocity;
+the denoised output is affine in it), in (B, C, H, W) via the adapter's `spatial` view (Qwen 5-D → 4-D).  Cosine
+similarity per 2×2 patch of the channel mean = per model token (patch size 2), weights upsampled back by repetition.
+Switch mode runs only the selected branch (+ base when the uncond chunk is re-centred).

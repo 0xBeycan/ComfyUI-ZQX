@@ -530,7 +530,7 @@ body shape; a small bank just creates a new kind of sameness.
 ## 20. ZQX Scheduled LoRA (Bypass) / ZQX Scheduled LoRA Stack (Bypass)
 
 **What it does:** a LoRA whose strength follows **three sigma phases** — `early` (layout / pose), `mid`, `late`
-(detail) — with optional ramps, per-block weights and a CFG-split factor for the uncond pass.  The LoRA runs as a
+(detail) — with optional ramps, per-block weights and a factor for the uncond pass.  The LoRA runs as a
 forward side branch, `out = f(x) + scale · h(x)` (0.3.0 bypass engine, DESIGN §8.1): the base weights are not touched
 and no weight function is registered, so **int8 / fp8 / ConvRot** layers keep their quantized matmul and **Dynamic
 VRAM** works.  The Stack node takes up to four LoRAs that share the boundaries, blend and block weights.
@@ -552,7 +552,7 @@ Effective scale per row and module = `curve(σ) × block weight × (uncond_facto
 | `strength_early` | 1.0 | Strength for sigma >= `sigma_early_end`. Negative values allowed (−10…10). |
 | `strength_mid` | 1.0 | Strength between the two boundaries. Negative values allowed. |
 | `strength_late` | 1.0 | Strength for sigma <= `sigma_late_start`. Negative values allowed. |
-| `uncond_factor` | 1.0 | Multiplies this LoRA's scale on the uncond chunk (`cond_or_uncond == 1`) only: CFG-split of LoRAtorio (arXiv 2508.11624, §2.2; λ = 0.5 was best there). **No effect at CFG = 1** (Z-Image Turbo), where ComfyUI runs no uncond pass. Range −2…2. |
+| `uncond_factor` | 1.0 | Multiplies this LoRA's scale on the uncond chunk (`cond_or_uncond == 1`) only. A weight-space, first-order analogue of LoRAtorio's CFG re-centring (arXiv 2508.11624, §2.2: u = λ·u_lora + (1−λ)·u_base, λ = 0.5 there; for one LoRA, scaling the LoRA by λ in the uncond pass equals that mix to first order in the LoRA scale). The exact output-space form is `lambda_recenter` of ZQX LoRA Output Gating. **No effect at CFG = 1** (Z-Image Turbo), where ComfyUI runs no uncond pass. Range −2…2. |
 | `sigma_early_end` | 0.85 | Sigma >= this uses `strength_early` (layout / pose steps). Use **ZQX Sigmas To Text** to see where your schedule's steps fall. |
 | `sigma_late_start` | 0.35 | Sigma <= this uses `strength_late`; must be < `sigma_early_end` (otherwise an error). Use ZQX Sigmas To Text. |
 | `blend` | 0.05 | Total sigma width (0…0.2) of a linear ramp centred on each boundary; 0 = hard steps. Shrunk symmetrically so the ramps never overlap or leave [0, 1]; at a boundary the value is the mean of the two plateaus. |
@@ -692,6 +692,54 @@ in σ space (meaningful in both passes) and the norm cap; both can be combined.
 
 **Start (ZIT + Fun ControlNet Union, pose):** ControlNet strength 0.7, here 1.0 → 0.3 between σ 0.9 and 0.5.  The norm
 cap is a hypothesis (large ControlNet residuals on a few tokens → pasted-on limbs); try 0.5–1.0 only after the curve.
+
+---
+
+## 24. ZQX LoRA Output Gating
+
+**What it does:** lets several LoRAs share the image **spatially** instead of summing them everywhere.  Inside the σ
+window every model call runs (sequentially, memory-safe) the base model (no bypass rows), **each LoRA alone** (bypass
+rows grouped per LoRA file) and optionally a **joint** branch (all LoRAs), and mixes the velocity predictions per
+2×2 latent patch (the models' token grid):
+
+| Mode | Weights Ω per patch | Source |
+|---|---|---|
+| `loratorio` | SoftMin_τ over the branches of the cosine similarity between each branch's channel-mean prediction and the base's (cond prediction; the same Ω is reused for the uncond chunk) — the LoRA that changes a region most owns it | LoRAtorio, arXiv 2508.11624, §2.1, Eq. 3–6 |
+| `composite` | uniform average | LoRA Composite, arXiv 2402.16843 |
+| `switch` | one branch per sampling step, cycling with the step index (`sample_sigmas`) | LoRA Switch, arXiv 2402.16843 |
+
+Output on cond chunks: Σ Ω_i v_i.  Uncond chunks (CFG > 1): λ·Σ Ω_i u_i + (1 − λ)·u_base (LoRAtorio Eq. 7, re-centring).
+Outside the window: one normal forward with all rows.  Only bypass rows are gated; LoRAs merged into the weights
+(constant rows of the Scheduled LoRA (Bypass) nodes, LoraLoader) are on in every branch — to gate a constant LoRA, give
+it a non-empty `block_weights` such as `other:1` (forces the bypass path).  The wrapper is registered directly outside
+the bypass σ wrapper.
+
+| Input | Default | Tooltip / meaning |
+|---|---|---|
+| `model` | — | Model carrying ZQX bypass rows (Scheduled LoRA (Bypass) / Stack (Bypass)). Needs ≥ 2 LoRAs (or `include_joint`). |
+| `mode` | loratorio | See the table. |
+| `tau_scale` | 10.0 | loratorio temperature τ = 1/((T − t)·tau_scale) with T = 1000 and t = σ·1000 (paper: 10; at σ = 1 the weights are uniform). Larger = sharper. |
+| `include_joint` | off | Add a branch with all LoRAs on (one more forward). |
+| `sigma_start`, `sigma_end` | 1.0, 0.0 | Gating window (σ space); outside, one normal forward. ZQX Sigmas To Text shows your schedule. |
+| `lambda_recenter` | 0.5 | CFG > 1 only (uncond chunks): u = λ·Σ Ω u_i + (1 − λ)·u_base (paper: 0.5). No effect at CFG = 1 (Z-Image Turbo). |
+| `face_bias` (optional) | — | MASK (image size); inside it the weights are blended towards `face_lora_index`: Ω = (1 − m)·Ω + m·onehot. Not in switch mode. |
+| `face_lora_index` (optional) | 1 | Which LoRA (1 = first in the chain) `face_bias` favours. |
+
+**Outputs:** `model`; `report` (STRING) — branch count and names, the per-step cost multiplier (loratorio: N + 1
+forwards per model call inside the window; composite: N; switch: 1; +1 base forward on CFG > 1 calls when
+λ < 1 in composite / switch).
+
+**Notes / deviations:**
+* The paper does not define T and t in τ = 1/((T − t)·10); "decreases as denoising progresses" only holds for the
+  diffusion timestep (t: T → 0), so σ space uses t = σ·1000 (assumption; with t a step index τ would *increase*).
+* A CFG batch that ComfyUI split into separate cond / uncond calls (low VRAM, area conds) raises in `loratorio` with
+  CFG > 1: the uncond weights must reuse the cond weights.
+* Chain activation patches (Reference Attention, Steering, PAG) **downstream** of this node so that they run inside each
+  branch.
+
+**Start:** ZIT (CFG 1), character + realism bypass rows, `loratorio`, window σ 1.0 → 0.5, then compare `composite`.
+**Cost:** 3× compute per step in the window for two LoRAs (loratorio).  **Risks:** untested on real models; τ
+interpretation; patch-level hard switching can create seams late in sampling (narrow the window).
 
 ---
 

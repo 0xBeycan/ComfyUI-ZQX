@@ -87,6 +87,14 @@ class QwenImageAdapter(ModelAdapter):
         p = self.patch_size
         return ceil_div(x.shape[-2], p), ceil_div(x.shape[-1], p)
 
+    def spatial(self, t: torch.Tensor) -> torch.Tensor:
+        if t.ndim != 5 or t.shape[2] != 1:
+            raise AdapterError(f"ZQX: expected a (B, C, 1, H, W) Qwen-Image tensor, got {tuple(t.shape)}")
+        return t[:, :, 0]
+
+    def from_spatial(self, t: torch.Tensor, like: torch.Tensor) -> torch.Tensor:
+        return t.unsqueeze(2)
+
     def n_tokens(self, lat: torch.Tensor) -> int:
         p = self.patch_size
         t = lat.shape[2] if lat.ndim == 5 else 1

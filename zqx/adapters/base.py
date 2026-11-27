@@ -146,6 +146,14 @@ class ModelAdapter:
                 return kind
         return "other"
 
+    # -- model output layout ------------------------------------------------------------------
+    def spatial(self, t: torch.Tensor) -> torch.Tensor:
+        """Model input / output in (B, C, H, W) layout (a view)."""
+        return t
+
+    def from_spatial(self, t: torch.Tensor, like: torch.Tensor) -> torch.Tensor:
+        return t
+
     # -- misc -----------------------------------------------------------------------------
     @property
     def base_model(self):

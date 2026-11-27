@@ -449,9 +449,11 @@ def _strength_input(default, tip):
 
 def _uncond_input():
     return ("FLOAT", {"default": 1.0, "min": -2.0, "max": 2.0, "step": 0.05,
-                      "tooltip": "Multiplies this LoRA's scale on the uncond chunk (cond_or_uncond == 1) only: CFG-split "
-                                 "of LoRAtorio (arXiv 2508.11624, sec. 2.2; lambda = 0.5 was best there). No effect at "
-                                 "CFG = 1 (Z-Image Turbo), where ComfyUI runs no uncond pass."})
+                      "tooltip": "Multiplies this LoRA's scale on the uncond chunk (cond_or_uncond == 1) only: a "
+                                 "weight-space, first-order analogue of LoRAtorio's CFG re-centring (arXiv 2508.11624, "
+                                 "sec. 2.2: u = lambda u_lora + (1 - lambda) u_base, lambda = 0.5 there; the exact "
+                                 "output-space form is ZQX LoRA Output Gating's lambda_recenter). No effect at CFG = 1 "
+                                 "(Z-Image Turbo), where ComfyUI runs no uncond pass."})
 
 
 def _three_phase_node_inputs():
@@ -700,3 +702,58 @@ class ZQXSSRMerge:
             lines += [f"  {k}: {c:.3g} | {routed[k]['tokens']} | {routed[k]['rank']}" for c, k in conds]
         txt = "\n".join(lines)
         return {"ui": {"text": ["\n".join(lines[:3])]}, "result": (rel, txt)}
+
+
+class ZQXLoRAOutputGating:
+    DESCRIPTION = ("Multi-LoRA output gating (LoRAtorio, arXiv 2508.11624; LoRA Composite / Switch, arXiv 2402.16843) over "
+                   "the bypass rows of the ZQX Scheduled LoRA (Bypass) nodes. Inside the sigma window each step runs the "
+                   "base model and every LoRA alone (+ optionally all LoRAs together) and mixes the predictions per 2x2 "
+                   "latent patch: loratorio = SoftMin of the cosine similarity to the base (the LoRA that changes a "
+                   "region most owns it), composite = mean, switch = one LoRA per step. Cost: one forward per branch.")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        from ..patches.output_gating import MODES
+        return {"required": {
+            "model": ("MODEL", {"tooltip": "Model carrying ZQX bypass rows (Scheduled LoRA (Bypass) / Stack (Bypass)). "
+                                           "Rows are grouped per LoRA file; merged (constant) LoRAs stay on in every branch."}),
+            "mode": (MODES, {"default": "loratorio"}),
+            "tau_scale": ("FLOAT", {"default": 10.0, "min": 0.001, "max": 1000.0, "step": 0.1,
+                                    "tooltip": "loratorio temperature tau = 1 / ((T - t) * tau_scale), T = 1000, t = sigma * "
+                                               "1000 (paper: 10). Larger = sharper (closer to a hard argmin)."}),
+            "include_joint": ("BOOLEAN", {"default": False, "tooltip": "Add a branch with all LoRAs on (one more forward)."}),
+            "sigma_start": sigma_input(1.0, "Gating is active while sigma_end <= sigma <= sigma_start; outside, one normal "
+                                            "forward with all LoRAs. ZQX Sigmas To Text shows your schedule."),
+            "sigma_end": sigma_input(0.0, "Lower edge of the gating window."),
+            "lambda_recenter": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.05,
+                                          "tooltip": "CFG > 1 only (uncond chunks): u = lambda * sum Omega u_i + (1 - lambda) * "
+                                                     "u_base (LoRAtorio Eq. 7, lambda = 0.5). No effect at CFG = 1."}),
+        }, "optional": {
+            "face_bias": ("MASK", {"tooltip": "Optional region (e.g. the face) where the weights are blended towards the "
+                                              "LoRA face_lora_index: Omega = (1 - m) Omega + m onehot. Not in switch mode."}),
+            "face_lora_index": ("INT", {"default": 1, "min": 1, "max": 16,
+                                        "tooltip": "Which LoRA (1 = first in the chain) face_bias favours."}),
+        }}
+
+    RETURN_TYPES = ("MODEL", "STRING")
+    RETURN_NAMES = ("model", "report")
+    FUNCTION = "apply"
+    CATEGORY = CAT_LORA
+
+    def apply(self, model, mode, tau_scale, include_joint, sigma_start, sigma_end, lambda_recenter, face_bias=None,
+              face_lora_index=1):
+        from ..patches.output_gating import install
+        m, patch, groups = install(model, mode, tau_scale, include_joint, sigma_start, sigma_end, lambda_recenter,
+                                   None if face_bias is None else face_bias.clone(), face_lora_index - 1)
+        n = len(groups) + (1 if include_joint else 0)
+        if mode == "loratorio":
+            cost = f"{n + 1} forwards per model call in the window (base + {n} branches)"
+        elif mode == "composite":
+            cost = f"{n} forwards per model call in the window (+1 base on CFG > 1 calls when lambda_recenter < 1)"
+        else:
+            cost = "1 forward per model call in the window (+1 base on CFG > 1 calls when lambda_recenter < 1)"
+        lines = [f"mode {mode}; {n} branches: " + ", ".join(g for g, _ in groups) + (", joint" if include_joint else ""),
+                 f"cost: {cost}; outside sigma [{sigma_end:g}, {sigma_start:g}]: 1 forward"]
+        if face_bias is not None:
+            lines.append(f"face_bias favours {groups[face_lora_index - 1][0] if face_lora_index <= len(groups) else '?'}")
+        return (m, "\n".join(lines))
