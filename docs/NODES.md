@@ -658,6 +658,43 @@ raise `ridge_eps`.  Untested on real LoRAs.
 
 ---
 
+## 23. ZQX ControlNet Schedule (model patch)
+
+**What it does:** gives a **model-patch ControlNet** (core `ZImageFunControlnet` for the Z-Image Fun ControlNet Union,
+core `QwenImageDiffsynthControlnet` for Qwen-Image DiffSynth ControlNets) a σ-dependent strength: a factor goes
+linearly from `strength_start` (σ ≥ `sigma_hi`) to `strength_end` (σ ≤ `sigma_lo`) and multiplies the patch's own
+`strength` — e.g. full pose control in the layout steps, fading out so the model can fix hands / anatomy later.  An
+optional per-token **norm cap** limits the residual the ControlNet injects.
+
+The node clones the model and replaces each supported patch object in `transformer_options["patches"]`
+(`noise_refiner` / `double_block`; the Z-Image patch is one object in both lists → one wrapper in both) by a wrapper
+that calls the original patch unchanged and rescales only its injected delta (`delta = img_after − img_before`, which
+is linear in the patch's strength).  Everything else stays: the core node's own `start_percent` / `end_percent`
+window, encoded control image, cached control states, return conventions.  Other patches in the lists are untouched;
+patch objects already scheduled by another ZQX ControlNet Schedule node are left alone.  No supported patch → error.
+The QwenImage21 Fun ControlNet (block-replace patches on the QwenImage21 model) is refused (model not supported).
+
+| Input | Default | Tooltip / meaning |
+|---|---|---|
+| `model` | — | Model already patched by ZImageFunControlnet or QwenImageDiffsynthControlnet. |
+| `strength_start` | 1.0 | Factor on the patch's strength for σ ≥ `sigma_hi`. |
+| `strength_end` | 0.3 | Factor on the patch's strength for σ ≤ `sigma_lo`. |
+| `sigma_hi` | 0.9 | Upper edge of the linear decay (ZQX Sigmas To Text shows your schedule). |
+| `sigma_lo` | 0.5 | Lower edge (equal to `sigma_hi` = hard switch). |
+| `norm_cap` | 0.0 | Per token: if ‖delta‖ > norm_cap·‖hidden state before the patch‖, the delta is scaled down to that limit (direction kept). 0 = off. **Untested hypothesis.** |
+
+**Outputs:** `model`; `report` (STRING) — how many patch objects were wrapped and their types, the curve, the cap.
+
+**Relation to the core node:** since ComfyUI v0.38.0 (per the release this pack was written against; present in
+master v0.46.0, absent in v0.37.0) `QwenImageDiffsynthControlnet` / `ZImageFunControlnet` have `start_percent` /
+`end_percent` (hidden as *advanced* inputs) — a hard on/off window in percent space.  This node adds the decaying curve
+in σ space (meaningful in both passes) and the norm cap; both can be combined.
+
+**Start (ZIT + Fun ControlNet Union, pose):** ControlNet strength 0.7, here 1.0 → 0.3 between σ 0.9 and 0.5.  The norm
+cap is a hypothesis (large ControlNet residuals on a few tokens → pasted-on limbs); try 0.5–1.0 only after the curve.
+
+---
+
 ## A/B test plan
 
 General rules:

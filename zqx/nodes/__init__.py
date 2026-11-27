@@ -3,8 +3,8 @@ from .edit_nodes import ZQXActivationSteering, ZQXUCETextEdit
 from .lora_nodes import (ZQXKLoRA, ZQXLoRAArithmetic, ZQXLoRACommonSubspace, ZQXLoRAConflictReport, ZQXLoRAGuidance,
                          ZQXLoRASurgery, ZQXNPLoRAMerge, ZQXScheduledLoRA, ZQXScheduledLoRABypass,
                          ZQXScheduledLoRAStackBypass, ZQXSpatialLoRA, ZQXSSRMerge)
-from .sampling_nodes import (ZQXBlockSpec, ZQXCADS, ZQXDiTPAG, ZQXLowFreqNoise, ZQXSigmaSplitGuider,
-                             ZQXSigmasToText)
+from .sampling_nodes import (ZQXBlockSpec, ZQXCADS, ZQXControlNetSchedule, ZQXDiTPAG, ZQXLowFreqNoise,
+                             ZQXSigmaSplitGuider, ZQXSigmasToText)
 from .scoring_nodes import (ZQXRealismLoRAAblation, ZQXScorerBackgroundSharpness, ZQXScorerClipSimilarity,
                             ZQXScorerCombine, ZQXScorerFace, ZQXSeedSearch)
 from .tool_nodes import ZQXPoseBank
@@ -31,6 +31,7 @@ _NODES = [
     (ZQXSigmaSplitGuider, "ZQX Sigma Split Guider"),
     (ZQXDiTPAG, "ZQX Perturbed Attention Guidance (DiT)"),
     (ZQXActivationSteering, "ZQX Activation Steering"),
+    (ZQXControlNetSchedule, "ZQX ControlNet Schedule (model patch)"),
     # model edit
     (ZQXUCETextEdit, "ZQX UCE Text Edit"),
     # sampling

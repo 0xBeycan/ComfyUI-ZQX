@@ -168,3 +168,43 @@ class ZQXDiTPAG:
         from ..patches.guidance import install_pag
         m, _ = install_pag(model, scale=scale, sigma_start=sigma_start, sigma_end=sigma_end, blocks=blocks, apply_to=apply_to)
         return (m,)
+
+
+class ZQXControlNetSchedule:
+    DESCRIPTION = ("Sigma schedule for model-patch ControlNets (core ZImageFunControlnet / QwenImageDiffsynthControlnet): "
+                   "multiplies the patch's own strength by a factor that goes linearly from strength_start (sigma >= "
+                   "sigma_hi) to strength_end (sigma <= sigma_lo), e.g. full pose control in the layout steps, decaying "
+                   "later. Optional per-token norm cap on the injected residual (untested hypothesis). The core node's "
+                   "start/end_percent window and everything else of the patch stay as they are.")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "model": ("MODEL", {"tooltip": "Model already patched by ZImageFunControlnet or QwenImageDiffsynthControlnet."}),
+            "strength_start": ("FLOAT", {"default": 1.0, "min": -10.0, "max": 10.0, "step": 0.01,
+                                         "tooltip": "Factor on the patch's strength for sigma >= sigma_hi."}),
+            "strength_end": ("FLOAT", {"default": 0.3, "min": -10.0, "max": 10.0, "step": 0.01,
+                                       "tooltip": "Factor on the patch's strength for sigma <= sigma_lo."}),
+            "sigma_hi": sigma_input(0.9, "Upper edge of the linear decay. ZQX Sigmas To Text shows your schedule."),
+            "sigma_lo": sigma_input(0.5, "Lower edge of the linear decay (equal to sigma_hi = hard switch)."),
+            "norm_cap": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 10.0, "step": 0.01,
+                                   "tooltip": "Per token: if |delta| > norm_cap * |hidden state before the patch|, the "
+                                              "delta is scaled down to that limit. 0 = off. Untested hypothesis."}),
+        }}
+
+    RETURN_TYPES = ("MODEL", "STRING")
+    RETURN_NAMES = ("model", "report")
+    FUNCTION = "apply"
+    CATEGORY = CAT_GUIDANCE
+
+    def apply(self, model, strength_start, strength_end, sigma_hi, sigma_lo, norm_cap):
+        from ..patches.controlnet_schedule import install
+        m, rep = install(model, strength_start, strength_end, sigma_hi, sigma_lo, norm_cap)
+        lines = [f"wrapped {sum(rep['wrapped'].values())} ControlNet patch object(s): "
+                 + ", ".join(f"{k} x{v}" for k, v in sorted(rep["wrapped"].items())),
+                 f"strength factor {strength_start:g} (sigma >= {sigma_hi:g}) -> {strength_end:g} (sigma <= {sigma_lo:g})"
+                 + (f"; norm cap {norm_cap:g}" if norm_cap > 0 else "; norm cap off")]
+        if rep["already_scheduled"]:
+            lines.append(f"{rep['already_scheduled']} list entries were already scheduled by another ZQX ControlNet "
+                         "Schedule node and were left unchanged.")
+        return (m, "\n".join(lines))

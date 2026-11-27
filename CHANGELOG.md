@@ -16,6 +16,8 @@ New nodes:
   `add_patches` (merge), all-zero rows are skipped.  Curve functions in `zqx/core/schedule.py`.
 - **ZQX NP-LoRA Merge (soft)** (arXiv 2511.11051) and **ZQX SSR-Merge** (arXiv 2606.10617): offline merges that
   write a standard LoRA; math per LoRA module (Z-Image q/k/v slices separately), exact embedding into fused weights.
+- **ZQX ControlNet Schedule (model patch)**: σ-decaying strength + optional per-token norm cap (untested hypothesis)
+  for core `ZImageControlPatch` / `DiffSynthCnetPatch`.
 
 Changes (existing modes / defaults byte-identical, new inputs optional):
 - ZQX LoRA Arithmetic: new mode `norm_cap` (‖ΔW₂‖ ≤ λ‖ΔW₁‖ per weight) and optional input `norm_cap_scope`

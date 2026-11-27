@@ -12,7 +12,8 @@ by the tests in `tests/`.
 | `transformer_options["optimized_attention_override"]` | `ldm/modules/attention.py::wrap_attn` | `(func, q, k, v, heads, mask, skip_reshape=True, transformer_options=…)` for **every** attention call, post-RoPE, after `AttentionTensorContainer`s are unwrapped | Works for Qwen **and** Z-Image (the only per-attention hook Z-Image has). **Used** for reference capture/inject; chains to a previously installed override. |
 | `patches_replace["dit"]` (`("double_block", i)`) | `qwen_image/model.py::_forward` | whole-block replacement | Qwen only; NextDiT (Z-Image) has no `patches_replace` → core `SkipLayerGuidanceDiT` cannot work on Z-Image. Not used. |
 | `patches["double_block"]` | both models (Qwen after each double block, Z-Image after each main layer with `img` = image part) | block output hidden states | **Used** by Activation Steering (Qwen expects both `img` and `txt` back). |
-| `patches["post_input"]`, `patches["noise_refiner"]` | both models | embeddings / refiner outputs | not needed |
+| `patches["post_input"]`, `patches["noise_refiner"]` | both models | embeddings / refiner outputs | `noise_refiner`: **used** only by the ControlNet patch wrapper (below). |
+| ControlNet patch wrapper (replaces list entries of `patches["noise_refiner"]` / `patches["double_block"]` on a clone) | `comfy_extras/nodes_model_patch.py::ZImageControlPatch` (same object in both lists, pops `img`, in-place add), `DiffSynthCnetPatch` (double_block, in-place add, returns `img`); `in_sigma_range` | the patch's call with `kwargs["img"]` | **Used** by ZQX ControlNet Schedule: calls the inner patch, rescales `img_after − img_before` by f(σ) (and the optional per-token cap), writes back in place; `to` / `models` / `cleanup` delegate to the inner patch. |
 | PyTorch `register_forward_hook` on Linear modules | any | per-call module output | **Used** by Spatial LoRA, registered only for the duration of one model call and removed in `finally`. |
 | `ModelPatcher.add_patches({key: ("diff", (tensor,))})` | `model_patcher.py`, `lora.py::calculate_weight` | dense weight delta | **Used** by UCE Text Edit. |
 | `set_model_unet_function_wrapper` | `samplers.py::_calc_cond_batch` | wraps `apply_model` | single slot, conflicts with other nodes → not used |
@@ -290,3 +291,13 @@ merges creates no injection.
 * **norm_cap:** Frobenius norms from the factors (tr((UᵀU)(DDᵀ))), exact rank-concat ΔW₁ + cΔW₂.
 * **DELLA:** `lora_surgery.della_up` mirrors `dare_up` (drop on the up factor, unbiased, exactly low rank); ranks per
   row of the up factor (row-wise ranking is what the paper reports as better than layer-wise).
+
+### 8.4 ControlNet Schedule (`patches/controlnet_schedule.py`)
+Both core patch types add `control · self.strength` into the image hidden states in place, so the injected delta is
+linear in the strength; scaling the delta by f(σ) is exactly a strength multiplier, without touching the shared inner
+object (the incoming patcher keeps the original object; only the clone's lists hold the wrapper).  Writing back in
+place (`img.copy_`) keeps both caller conventions (Z-Image's noise_refiner keeps its tensor when `img` is popped, the
+double_block caller writes back only a returned `img`, and its `img` is a view of the joint sequence).  f = 1 without
+cap calls the inner patch directly (bitwise identical, tested in the real Z-Image sampler); f = 0 skips the call for
+that forward, which is what the patch itself does outside its own sigma_range (σ is constant within a forward, so
+ZImageControlPatch's per-forward state machine is never cut in half).
