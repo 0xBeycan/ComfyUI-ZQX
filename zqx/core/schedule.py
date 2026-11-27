@@ -162,3 +162,56 @@ def sigma_from_transformer_options(transformer_options: dict) -> float:
     except ImportError:  # pragma: no cover
         pass
     return float(sig)
+
+
+def validate_three_phase(sigma_early_end: float, sigma_late_start: float, blend: float) -> None:
+    """Checks for three_phase_curve: 0 <= late_start < early_end <= 1, 0 <= blend <= 0.2."""
+    for n, v in (("sigma_early_end", sigma_early_end), ("sigma_late_start", sigma_late_start), ("blend", blend)):
+        if not math.isfinite(v):
+            raise ValueError(f"{n} must be finite")
+    if not (0.0 <= sigma_late_start < sigma_early_end <= 1.0):
+        raise ValueError(f"need 0 <= sigma_late_start ({sigma_late_start}) < sigma_early_end ({sigma_early_end}) <= 1; "
+                         "sigma_early_end is the high-noise boundary.")
+    if not (0.0 <= blend <= 0.2):
+        raise ValueError(f"blend ({blend}) must be in [0, 0.2]")
+
+
+def three_phase_half_widths(sigma_early_end: float, sigma_late_start: float, blend: float) -> Tuple[float, float]:
+    """Half-widths of the two ramps.  Each ramp is centred on its boundary with total width `blend`, shrunk
+    symmetrically (so it stays centred) until the two ramps do not overlap and stay inside [0, 1]."""
+    gap = 0.5 * (sigma_early_end - sigma_late_start)
+    h = 0.5 * blend
+    h_hi = max(0.0, min(h, 1.0 - sigma_early_end, gap))
+    h_lo = max(0.0, min(h, sigma_late_start, gap))
+    return h_hi, h_lo
+
+
+def three_phase_curve(sigma: float, early: float, mid: float, late: float,
+                      sigma_early_end: float, sigma_late_start: float, blend: float = 0.0) -> float:
+    """Three plateaus in sigma: `early` for sigma >= sigma_early_end, `late` for sigma <= sigma_late_start,
+    `mid` in between.  blend = 0: hard steps (the boundary itself belongs to the outer plateau, as in
+    linear_sigma_ramp).  blend > 0: linear ramps centred on each boundary (see three_phase_half_widths); at a
+    boundary the value is the mean of its two plateaus."""
+    validate_three_phase(sigma_early_end, sigma_late_start, blend)
+    h_hi, h_lo = three_phase_half_widths(sigma_early_end, sigma_late_start, blend)
+    hi_top, hi_bot = sigma_early_end + h_hi, sigma_early_end - h_hi
+    lo_top, lo_bot = sigma_late_start + h_lo, sigma_late_start - h_lo
+    if h_hi == 0.0:
+        if sigma >= sigma_early_end:
+            return float(early)
+    else:
+        if sigma >= hi_top:
+            return float(early)
+        if sigma > hi_bot:
+            a = (sigma - hi_bot) / (hi_top - hi_bot)
+            return float(mid + a * (early - mid))
+    if h_lo == 0.0:
+        if sigma <= sigma_late_start:
+            return float(late)
+    else:
+        if sigma <= lo_bot:
+            return float(late)
+        if sigma < lo_top:
+            a = (sigma - lo_bot) / (lo_top - lo_bot)
+            return float(late + a * (mid - late))
+    return float(mid)

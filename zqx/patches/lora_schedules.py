@@ -8,7 +8,8 @@ from typing import Dict, List, Tuple
 import torch
 
 from ..core.lora_math import klora_gamma, klora_time_scale, klora_use_content
-from ..core.schedule import block_weight_for, linear_sigma_ramp, parse_block_weights
+from ..core.schedule import (block_weight_for, linear_sigma_ramp, parse_block_weights, three_phase_curve,
+                             validate_three_phase)
 
 KLORA_ATTN_RE = {
     # K-LoRA (2502.18461) patches the attention q/k/v projections.  Qwen: image-stream to_q/k/v (as the
@@ -125,3 +126,79 @@ def klora_switch_sigmas(report, alpha, beta, pattern, gamma=None, n=1001) -> Dic
         out[k] = [sg for sg in grid if klora_use_content(st["S_c"], st["S_s"], gamma,
                                                          klora_time_scale(1.0 - sg, alpha, beta, pattern))]
     return out
+
+
+def _fmt(v: float) -> str:
+    return f"{v:g}"
+
+
+def scheduled_bypass(model_patcher, items, sigma_early_end: float, sigma_late_start: float, blend: float,
+                     block_weights: str, allow_unmatched: bool = False):
+    """Three-phase scheduled LoRAs on the forward-bypass engine (zqx/patches/bypass_lora.py).
+
+    items: [(name, lora_state_dict, early, mid, late, uncond_factor)].  Per row the effective scale is
+    three_phase_curve(sigma) x block weight x (uncond_factor on uncond chunks).  A row whose three strengths are
+    equal, with empty block_weights and uncond_factor 1, is merged through ModelPatcher.add_patches (the normal
+    LoraLoader path, with the already loaded patches); rows with all strengths 0 are skipped.
+    Returns (model_patcher, report_lines, info).
+    """
+    from ..adapters import get_adapter
+    from .bypass_lora import BypassRow, install_bypass_rows, patches_to_add_patches_dict
+    from .runtime_lora import load_lora_patches
+
+    validate_three_phase(sigma_early_end, sigma_late_start, blend)
+    if not items:
+        raise ValueError("ZQX Scheduled LoRA (Bypass): no LoRA selected")
+    ad = get_adapter(model_patcher)
+    per_block, groups = parse_block_weights(block_weights)
+    has_bw = bool(per_block) or bool(groups)
+    merges, rows, info = [], [], []
+    for name, sd, early, mid, late, uf in items:
+        vals = (float(early), float(mid), float(late), float(uf))
+        if not all(math.isfinite(v) for v in vals):
+            raise ValueError(f"ZQX Scheduled LoRA (Bypass): non-finite strength for {name}")
+        early, mid, late, uf = vals
+        pk, unmatched = load_lora_patches(model_patcher, sd, allow_unmatched=allow_unmatched)
+        n_off = sum(1 for lst in pk.values() for (_, off, _) in lst if off is not None)
+        bw = {mk: block_weight_for(*ad.block_of_key(mk), per_block, groups) for mk in pk}
+        if early == 0.0 and mid == 0.0 and late == 0.0:
+            path = "skipped"
+        elif early == mid == late and not has_bw and uf == 1.0:
+            path = "merge"
+            merges.append((pk, early))
+        else:
+            path = "bypass"
+
+            def curve(sigma, e=early, m=mid, l=late):
+                return three_phase_curve(sigma, e, m, l, sigma_early_end, sigma_late_start, blend)
+            rows.append(BypassRow.make(name, pk, curve, block_weights=bw, uncond_factor=uf,
+                                       meta={"early": early, "mid": mid, "late": late}))
+        info.append({"name": name, "path": path, "weights": len(pk), "offset_keys": n_off, "early": early,
+                     "mid": mid, "late": late, "uncond_factor": uf, "unmatched": len(unmatched),
+                     "block_weights_not_1": sum(1 for w in bw.values() if w != 1.0)})
+    m = model_patcher
+    if merges:
+        m = m.clone()
+        for pk, s in merges:
+            m.add_patches(patches_to_add_patches_dict(pk), s)
+    if rows:
+        m, _ = install_bypass_rows(m, rows)
+    lines = []
+    for it in info:
+        head = f"{it['name']}: {it['path']}; {it['weights']} weights patched ({it['offset_keys']} offset keys)"
+        if it["path"] == "skipped":
+            lines.append(head.split(";")[0] + "; all strengths 0, not applied.")
+            continue
+        if it["path"] == "merge":
+            lines.append(f"{head}; constant strength {_fmt(it['early'])} (merged like LoraLoaderModelOnly).")
+        else:
+            sched = (f"early {_fmt(it['early'])} (sigma >= {_fmt(sigma_early_end)}) / mid {_fmt(it['mid'])} / late "
+                     f"{_fmt(it['late'])} (sigma <= {_fmt(sigma_late_start)}), blend {_fmt(blend)}")
+            if it["uncond_factor"] != 1.0:
+                sched += f", uncond x{_fmt(it['uncond_factor'])}"
+            lines.append(f"{head}; schedule: {sched}.")
+            if it["block_weights_not_1"]:
+                lines.append(f"  {it['block_weights_not_1']} weights with block multiplier != 1.")
+        if it["unmatched"]:
+            lines.append(f"  IGNORED {it['unmatched']} unmatched LoRA keys (allow_unmatched_keys=True).")
+    return m, lines, info

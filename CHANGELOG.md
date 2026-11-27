@@ -10,6 +10,11 @@ Engine:
   activation-capture hook; one injection + one wrapper key replaced as a pair (eject-order safe).  Existing nodes and
   `runtime_lora.py` are unchanged.
 
+New nodes:
+- **ZQX Scheduled LoRA (Bypass)** and **ZQX Scheduled LoRA Stack (Bypass)** (4 slots): early / mid / late sigma
+  plateaus with centred ramps (`blend`), block weights, CFG-split `uncond_factor`; constant rows go through
+  `add_patches` (merge), all-zero rows are skipped.  Curve functions in `zqx/core/schedule.py`.
+
 ## 0.2.0 — 2026-09-28
 Renamed to **ComfyUI-ZQX**; menu categories are now `ZQX/attention`, `ZQX/lora`, `ZQX/guidance`, `ZQX/model-edit`,
 `ZQX/sampling`, `ZQX/scoring`, `ZQX/tools` (node ids unchanged, saved workflows keep working).

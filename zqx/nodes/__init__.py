@@ -1,7 +1,8 @@
 from .attention_nodes import ZQXReferenceAttention
 from .edit_nodes import ZQXActivationSteering, ZQXUCETextEdit
 from .lora_nodes import (ZQXKLoRA, ZQXLoRAArithmetic, ZQXLoRACommonSubspace, ZQXLoRAConflictReport, ZQXLoRAGuidance,
-                         ZQXLoRASurgery, ZQXScheduledLoRA, ZQXSpatialLoRA)
+                         ZQXLoRASurgery, ZQXScheduledLoRA, ZQXScheduledLoRABypass, ZQXScheduledLoRAStackBypass,
+                         ZQXSpatialLoRA)
 from .sampling_nodes import (ZQXBlockSpec, ZQXCADS, ZQXDiTPAG, ZQXLowFreqNoise, ZQXSigmaSplitGuider,
                              ZQXSigmasToText)
 from .scoring_nodes import (ZQXRealismLoRAAblation, ZQXScorerBackgroundSharpness, ZQXScorerClipSimilarity,
@@ -13,6 +14,8 @@ _NODES = [
     (ZQXReferenceAttention, "ZQX Reference Attention (identity)"),
     # LoRA
     (ZQXScheduledLoRA, "ZQX Scheduled LoRA (sigma / block)"),
+    (ZQXScheduledLoRABypass, "ZQX Scheduled LoRA (Bypass)"),
+    (ZQXScheduledLoRAStackBypass, "ZQX Scheduled LoRA Stack (Bypass)"),
     (ZQXSpatialLoRA, "ZQX Spatial LoRA (masked)"),
     (ZQXLoRAGuidance, "ZQX LoRA Guidance (LoRA-CFG)"),
     (ZQXKLoRA, "ZQX K-LoRA (character + realism)"),

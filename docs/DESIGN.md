@@ -263,3 +263,13 @@ someone else (e.g. core `LoraLoaderBypass` upstream) is refused at inject; one r
 eject.  **Stacking with core LoraLoaderBypass on the same module is unsupported.**  A clone of an injected patcher
 inherits `is_injected = True`; eject of a never-injected engine is a no-op, so ComfyUI's `use_ejected` /
 `partially_load` sequence re-injects correctly (tested).
+
+### 8.2 Scheduled LoRA (Bypass) nodes (`lora_schedules.py::scheduled_bypass`, `core/schedule.py::three_phase_curve`)
+Rows are loaded with `runtime_lora.load_lora_patches` (same key map, `convert_lora`, unmatched-key error).  The curve
+is pure: hard plateaus for blend 0 (a boundary belongs to the outer plateau, like `linear_sigma_ramp`), otherwise
+ramps of total width `blend` centred on each boundary; each half-width is `min(blend/2, room to [0, 1], half the gap)`
+so the ramps stay centred, never overlap and never leave [0, 1].  A row is merged (`add_patches` with the loaded
+patches, `patches_to_add_patches_dict` restores the tuple keys of offsets) when its three strengths are equal, the
+parsed block weights are empty and `uncond_factor == 1`; otherwise it becomes a bypass row whose curve, per-key block
+weights and uncond factor go into the registry.  Merge rows are added before the bypass install, so a node that only
+merges creates no injection.

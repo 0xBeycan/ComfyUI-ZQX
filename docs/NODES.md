@@ -523,6 +523,60 @@ body shape; a small bank just creates a new kind of sameness.
 
 ---
 
+## 20. ZQX Scheduled LoRA (Bypass) / ZQX Scheduled LoRA Stack (Bypass)
+
+**What it does:** a LoRA whose strength follows **three sigma phases** — `early` (layout / pose), `mid`, `late`
+(detail) — with optional ramps, per-block weights and a CFG-split factor for the uncond pass.  The LoRA runs as a
+forward side branch, `out = f(x) + scale · h(x)` (0.3.0 bypass engine, DESIGN §8.1): the base weights are not touched
+and no weight function is registered, so **int8 / fp8 / ConvRot** layers keep their quantized matmul and **Dynamic
+VRAM** works.  The Stack node takes up to four LoRAs that share the boundaries, blend and block weights.
+
+Effective scale per row and module = `curve(σ) × block weight × (uncond_factor on uncond chunks)`.
+
+| Path | When | What happens |
+|---|---|---|
+| `merge` | `early == mid == late`, `block_weights` empty, `uncond_factor == 1` | `ModelPatcher.add_patches` with the already loaded patches — exactly LoraLoaderModelOnly (bitwise, tested); no injection is created |
+| `bypass` | anything else | a row in the bypass registry (one injection per model, replaced on every chained bypass node) |
+| `skipped` | all three strengths 0 | nothing applied |
+
+**Inputs (single node):**
+
+| Input | Default | Tooltip / meaning |
+|---|---|---|
+| `model` | — | Model to patch (Z-Image or Qwen-Image). |
+| `lora_name` | — | LoRA in `models/loras`; ComfyUI's key map (kohya / peft / ai-toolkit / musubi Qwen, fused-qkv slices for Z-Image). |
+| `strength_early` | 1.0 | Strength for sigma >= `sigma_early_end`. Negative values allowed (−10…10). |
+| `strength_mid` | 1.0 | Strength between the two boundaries. Negative values allowed. |
+| `strength_late` | 1.0 | Strength for sigma <= `sigma_late_start`. Negative values allowed. |
+| `uncond_factor` | 1.0 | Multiplies this LoRA's scale on the uncond chunk (`cond_or_uncond == 1`) only: CFG-split of LoRAtorio (arXiv 2508.11624, §2.2; λ = 0.5 was best there). **No effect at CFG = 1** (Z-Image Turbo), where ComfyUI runs no uncond pass. Range −2…2. |
+| `sigma_early_end` | 0.85 | Sigma >= this uses `strength_early` (layout / pose steps). Use **ZQX Sigmas To Text** to see where your schedule's steps fall. |
+| `sigma_late_start` | 0.35 | Sigma <= this uses `strength_late`; must be < `sigma_early_end` (otherwise an error). Use ZQX Sigmas To Text. |
+| `blend` | 0.05 | Total sigma width (0…0.2) of a linear ramp centred on each boundary; 0 = hard steps. Shrunk symmetrically so the ramps never overlap or leave [0, 1]; at a boundary the value is the mean of the two plateaus. |
+| `block_weights` | "" | Optional per-block multipliers, same format and meaning as ZQX Scheduled LoRA (`0-19:1, 20-59:0.3, other:1, refiner:1`, later entries override). A module's block is resolved from its model key at install time. Non-empty forces the bypass path. |
+| `allow_unmatched_keys` | off | Ignore LoRA keys that do not map onto the model (LoraLoader silently skips them). Off = error. |
+
+**Stack node:** `lora_1 … lora_4` (each with a `None` option = slot unused; all `None` is an error), and per slot
+`strength_early_i`, `strength_mid_i`, `strength_late_i`, `uncond_factor_i` with the meanings above; `sigma_early_end`,
+`sigma_late_start`, `blend`, `block_weights`, `allow_unmatched_keys` are shared.
+
+**Outputs:** `model`; `report` (STRING) — per LoRA: path (`merge` / `bypass` / `skipped`), number of weights patched,
+number of offset keys (Z-Image fused-qkv slices), the schedule, block multipliers != 1, ignored keys.
+
+**Start (ZIT, 8 steps simple / shift 3, σ: 1.000, 0.955, 0.900, 0.833, 0.750, 0.643, 0.500, 0.300):**
+* character: early 0.4, mid 0.8, late 1.0; realism: early 1.0, mid 0.6, late 0.35; boundaries 0.85 / 0.35, blend 0.05;
+* constant LoRAs (e.g. a style LoRA at 0.6 everywhere) are merged automatically — no cost.
+
+**Qwen-Image 2512 (CFG > 1):** additionally try `uncond_factor` 0.5 on the character LoRA (the uncond prediction then
+carries less of the LoRA, which strengthens it through CFG).
+
+**Risks / notes:**
+* Same schedule risks as ZQX Scheduled LoRA (too little character early → face / body drift).
+* Per-forward cost: one low-rank product per patched module and active row (no weight rebuild).
+* Do not stack with core **LoraLoaderBypass** on the same layers (raises); normal LoraLoader / merged LoRAs are fine.
+* The equivalence to merged weights is tested on CPU; int8 / ConvRot speed and equality must be checked on GPU.
+
+---
+
 ## A/B test plan
 
 General rules:

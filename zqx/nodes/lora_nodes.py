@@ -414,3 +414,110 @@ class ZQXLoRAGuidance:
         entries, _ = scheduled_entries(get_adapter(model), pk, strength, strength, 1.0, 0.0, "")
         m, _, _ = install_lora_guidance(model, entries, "zqx_lora_guidance_" + lora_name, w_early, w_late, sigma_hi, sigma_lo)
         return (m,)
+
+
+_BYPASS_SIGMA_TIP = " Use ZQX Sigmas To Text to see where your schedule's steps fall."
+
+
+def _strength_input(default, tip):
+    return ("FLOAT", {"default": default, "min": -10.0, "max": 10.0, "step": 0.01, "tooltip": tip})
+
+
+def _uncond_input():
+    return ("FLOAT", {"default": 1.0, "min": -2.0, "max": 2.0, "step": 0.05,
+                      "tooltip": "Multiplies this LoRA's scale on the uncond chunk (cond_or_uncond == 1) only: CFG-split "
+                                 "of LoRAtorio (arXiv 2508.11624, sec. 2.2; lambda = 0.5 was best there). No effect at "
+                                 "CFG = 1 (Z-Image Turbo), where ComfyUI runs no uncond pass."})
+
+
+def _three_phase_node_inputs():
+    return {
+        "sigma_early_end": sigma_input(0.85, "Sigma >= this uses strength_early (layout / pose steps)." + _BYPASS_SIGMA_TIP),
+        "sigma_late_start": sigma_input(0.35, "Sigma <= this uses strength_late (detail steps); must be < sigma_early_end."
+                                        + _BYPASS_SIGMA_TIP),
+        "blend": ("FLOAT", {"default": 0.05, "min": 0.0, "max": 0.2, "step": 0.005,
+                            "tooltip": "Total sigma width of the linear ramp centred on each boundary (0 = hard steps). "
+                                       "Shrunk symmetrically so the ramps never overlap or leave [0, 1]."}),
+        "block_weights": ("STRING", {"default": "", "multiline": False,
+                                     "tooltip": "Optional per-block multipliers, same format as ZQX Scheduled LoRA, e.g. "
+                                                "'0-19:1, 20-59:0.3, other:1, refiner:1'. Non-empty forces the bypass path."}),
+        "allow_unmatched_keys": ("BOOLEAN", {"default": False,
+                                             "tooltip": "Ignore LoRA keys that do not map onto the model (LoraLoader silently skips them). Off = error."}),
+    }
+
+
+_BYPASS_DESC_TAIL = (" The LoRA runs as a forward side branch (out = f(x) + scale * h(x)); the base weights are not "
+                     "touched, so int8 / fp8 / ConvRot layers keep their quantized matmul and Dynamic VRAM works. A row "
+                     "with equal strengths, empty block_weights and uncond_factor 1 is merged like LoraLoaderModelOnly "
+                     "instead; rows with all strengths 0 are skipped. Chainable; do not stack with core LoraLoaderBypass "
+                     "on the same layers.")
+
+
+class ZQXScheduledLoRABypass:
+    DESCRIPTION = ("Scheduled LoRA in three sigma phases (early / mid / late) with optional ramps, per-block weights and "
+                   "a CFG-split uncond factor." + _BYPASS_DESC_TAIL)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        req = {
+            "model": ("MODEL",),
+            "lora_name": (_lora_list(),),
+            "strength_early": _strength_input(1.0, "Strength for sigma >= sigma_early_end. Negative values allowed."),
+            "strength_mid": _strength_input(1.0, "Strength between the two boundaries. Negative values allowed."),
+            "strength_late": _strength_input(1.0, "Strength for sigma <= sigma_late_start. Negative values allowed."),
+            "uncond_factor": _uncond_input(),
+        }
+        req.update(_three_phase_node_inputs())
+        return {"required": req}
+
+    RETURN_TYPES = ("MODEL", "STRING")
+    RETURN_NAMES = ("model", "report")
+    FUNCTION = "apply"
+    CATEGORY = CAT_LORA
+
+    def apply(self, model, lora_name, strength_early, strength_mid, strength_late, uncond_factor, sigma_early_end,
+              sigma_late_start, blend, block_weights, allow_unmatched_keys):
+        from ..patches.lora_schedules import scheduled_bypass
+        sd, _ = _load_lora_file(lora_name)
+        m, lines, _ = scheduled_bypass(model, [(lora_name, sd, strength_early, strength_mid, strength_late, uncond_factor)],
+                                       sigma_early_end, sigma_late_start, blend, block_weights, allow_unmatched_keys)
+        return (m, "\n".join(lines))
+
+
+class ZQXScheduledLoRAStackBypass:
+    DESCRIPTION = ("Up to four three-phase scheduled LoRAs (early / mid / late) in one node, sharing the sigma boundaries, "
+                   "blend and block_weights." + _BYPASS_DESC_TAIL)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        none = ["None"] + _lora_list()
+        req = {"model": ("MODEL",)}
+        for i in range(1, 5):
+            req[f"lora_{i}"] = (none, {"default": "None", "tooltip": "LoRA of this slot; None = slot unused."})
+            req[f"strength_early_{i}"] = _strength_input(1.0, "Strength for sigma >= sigma_early_end.")
+            req[f"strength_mid_{i}"] = _strength_input(1.0, "Strength between the two boundaries.")
+            req[f"strength_late_{i}"] = _strength_input(1.0, "Strength for sigma <= sigma_late_start.")
+            req[f"uncond_factor_{i}"] = _uncond_input()
+        req.update(_three_phase_node_inputs())
+        return {"required": req}
+
+    RETURN_TYPES = ("MODEL", "STRING")
+    RETURN_NAMES = ("model", "report")
+    FUNCTION = "apply"
+    CATEGORY = CAT_LORA
+
+    def apply(self, model, sigma_early_end, sigma_late_start, blend, block_weights, allow_unmatched_keys, **kw):
+        from ..patches.lora_schedules import scheduled_bypass
+        items = []
+        for i in range(1, 5):
+            name = kw[f"lora_{i}"]
+            if name == "None":
+                continue
+            sd, _ = _load_lora_file(name)
+            items.append((name, sd, kw[f"strength_early_{i}"], kw[f"strength_mid_{i}"], kw[f"strength_late_{i}"],
+                          kw[f"uncond_factor_{i}"]))
+        if not items:
+            raise ValueError("ZQX Scheduled LoRA Stack (Bypass): every slot is None; select at least one LoRA.")
+        m, lines, _ = scheduled_bypass(model, items, sigma_early_end, sigma_late_start, blend, block_weights,
+                                       allow_unmatched_keys)
+        return (m, "\n".join(lines))
