@@ -158,11 +158,12 @@ class ZQXLoRAArithmetic:
     DESCRIPTION = ("Weight-space LoRA arithmetic -> new .safetensors LoRA (saved to models/loras/zqx/) + report. "
                    "Modes: add, negate (task arithmetic), clean_col/clean_row (project the character LoRA off the second "
                    "LoRA's output/input subspace), target_sub (subtract only the part of LoRA2 inside LoRA1's subspace), "
-                   "knots_ties (KnOTS-aligned TIES/DARE, exact low rank), ties_dense (dense TIES + truncated SVD).")
+                   "knots_ties (KnOTS-aligned TIES/DARE, exact low rank), ties_dense (dense TIES + truncated SVD), "
+                   "norm_cap (lora_1 + lora_2 scaled per weight so that ||dW2|| <= lam * ||dW1||).")
 
     @classmethod
     def INPUT_TYPES(cls):
-        from ..patches.lora_arith import MODES
+        from ..patches.lora_arith import MODES, NORM_CAP_SCOPES
         return {"required": {
             "model": ("MODEL", {"tooltip": "Only used for the key map / weight shapes (nothing is patched)."}),
             "lora_1": (_lora_list(), {"tooltip": "Usually the character LoRA."}),
@@ -177,6 +178,11 @@ class ZQXLoRAArithmetic:
             "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff}),
             "filename_prefix": ("STRING", {"default": "zqx_merge"}),
             "save_dtype": (SAVE_DTYPES, {"default": "float32"}),
+        }, "optional": {
+            "norm_cap_scope": (NORM_CAP_SCOPES, {"default": "all",
+                                                 "tooltip": "norm_cap only: 'all' caps every shared weight; 'top_density' "
+                                                            "caps only the `density` fraction of shared weights the Conflict "
+                                                            "Report ranks most entangled (|cos| * E1in2)."}),
         }}
 
     RETURN_TYPES = ("STRING", "STRING")
@@ -185,8 +191,9 @@ class ZQXLoRAArithmetic:
     CATEGORY = CAT_LORA
     OUTPUT_NODE = True
 
-    def run(self, model, lora_1, lora_2, mode, lam, w1, w2, density, dare_drop, svd_rank, seed, filename_prefix, save_dtype):
-        from ..patches.lora_arith import combine, conflict_report, lora_to_model_space
+    def run(self, model, lora_1, lora_2, mode, lam, w1, w2, density, dare_drop, svd_rank, seed, filename_prefix, save_dtype,
+            norm_cap_scope="all"):
+        from ..patches.lora_arith import combine, conflict_report, lora_to_model_space, norm_cap_keys
 
         sd1, p1 = _load_lora_file(lora_1)
         sd2, p2 = _load_lora_file(lora_2)
@@ -194,7 +201,8 @@ class ZQXLoRAArithmetic:
         f2, via2, un2 = lora_to_model_space(model, sd2)
         if un1 or un2:
             raise ValueError(f"ZQX LoRA Arithmetic: unmapped LoRA modules (refusing to drop them): {(un1 + un2)[:10]}")
-        res, info = combine(f1, f2, mode, lam, w1, w2, density, svd_rank, dare_drop, seed)
+        cap_keys = norm_cap_keys(f1, f2, norm_cap_scope, density) if mode == "norm_cap" else None
+        res, info = combine(f1, f2, mode, lam, w1, w2, density, svd_rank, dare_drop, seed, cap_keys=cap_keys)
         txt, js = conflict_report(get_adapter(model), f1, f2, density, dense=True)
         meta = {"zqx_mode": mode, "zqx_lam": str(lam), "zqx_w1": str(w1), "zqx_w2": str(w2), "zqx_density": str(density),
                 "zqx_dare_drop": str(dare_drop), "zqx_seed": str(seed), "zqx_lora_1": os.path.basename(p1),
@@ -206,6 +214,11 @@ class ZQXLoRAArithmetic:
             head.append(f"{len(via1) + len(via2)} modules mapped via normalised names (not loadable by ComfyUI's loader in their original naming).")
         if errs:
             head.append(f"ties_dense truncation: mean rel. Frobenius error {sum(errs) / len(errs):.4f}, max {max(errs):.4f}")
+        if mode == "norm_cap":
+            caps = [v["norm_cap_scale"] for v in info.values() if isinstance(v, dict) and "norm_cap_scale" in v]
+            n_cut = sum(1 for c in caps if c < 1.0)
+            head.append(f"norm_cap ({norm_cap_scope}): lora_2 scaled down on {n_cut}/{len(caps)} shared weights"
+                        + (f", min scale {min(caps):.4f}" if caps else ""))
         write_report(fn, {"mode": mode, "info": info, "conflicts": js})
         return {"ui": {"text": ["\n".join(head)]}, "result": (rel, "\n".join(head) + "\n\n" + txt)}
 
@@ -263,6 +276,15 @@ class ZQXLoRASurgery:
             "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff}),
             "filename_prefix": ("STRING", {"default": "zqx_surgery"}),
             "save_dtype": (SAVE_DTYPES, {"default": "float32"}),
+        }, "optional": {
+            "drop_method": (["dare", "della"], {"default": "dare",
+                                                "tooltip": "dare: uniform drop rate dare_drop. della: DELLA MAGPRUNE (arXiv "
+                                                           "2406.11617), per row the drop probability rises as the magnitude "
+                                                           "rank falls (mean = dare_drop, spread = della_epsilon); survivors "
+                                                           "rescaled by 1/(1-p_i)."}),
+            "della_epsilon": ("FLOAT", {"default": 0.1, "min": 0.0, "max": 0.98, "step": 0.01,
+                                        "tooltip": "DELLA spread: p_i in [dare_drop - eps/2, dare_drop + eps/2). Needs "
+                                                   "dare_drop - eps/2 >= 0. The paper gives no default."}),
         }}
 
     RETURN_TYPES = ("STRING", "STRING")
@@ -272,16 +294,18 @@ class ZQXLoRASurgery:
     OUTPUT_NODE = True
 
     def run(self, model, lora_name, strength, block_weights, drop_kinds, max_rank, energy_keep, spectrum_power,
-            power_preserve, dare_drop, seed, filename_prefix, save_dtype):
+            power_preserve, dare_drop, seed, filename_prefix, save_dtype, drop_method="dare", della_epsilon=0.1):
         from ..patches.lora_surgery import surgery
         ad = get_adapter(model)
         f, via, path = load_model_space(model, lora_name)
         res, rep = surgery(ad, f, block_weights, drop_kinds, strength, max_rank, energy_keep, spectrum_power,
-                           power_preserve, dare_drop, seed)
+                           power_preserve, dare_drop, seed, drop_method=drop_method, della_epsilon=della_epsilon)
         meta = {"zqx_op": "surgery", "zqx_source": os.path.basename(path), "zqx_block_weights": block_weights,
                 "zqx_drop_kinds": drop_kinds, "zqx_strength": strength, "zqx_max_rank": max_rank,
                 "zqx_energy_keep": energy_keep, "zqx_spectrum_power": spectrum_power, "zqx_dare_drop": dare_drop,
                 "zqx_seed": seed}
+        if drop_method != "dare":
+            meta.update({"zqx_drop_method": drop_method, "zqx_della_epsilon": della_epsilon})
         fn, rel = save_lora_file(res, filename_prefix, save_dtype, meta)
         write_report(fn, rep)
         kinds = {}
@@ -521,3 +545,158 @@ class ZQXScheduledLoRAStackBypass:
         m, lines, _ = scheduled_bypass(model, items, sigma_early_end, sigma_late_start, blend, block_weights,
                                        allow_unmatched_keys)
         return (m, "\n".join(lines))
+
+
+class ZQXNPLoRAMerge:
+    DESCRIPTION = ("NP-LoRA soft null-space merge (arXiv 2511.11051) of a character LoRA with 1-4 realism LoRAs -> new "
+                   "LoRA in models/loras/zqx/. Per module the character LoRA's input factor is softly projected off the "
+                   "realism LoRAs' top right-singular (input) directions, A_C' = A_C - mu/(1+mu) (A_C V_R) V_R^T, and the "
+                   "result is the exact rank-concat [B_R | B_C][A_R; A_C']. Math per LoRA module (Z-Image q/k/v slices "
+                   "separately).")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        none = ["None"] + _lora_list()
+        req = {
+            "model": ("MODEL", {"tooltip": "Only used for the key map / weight shapes (nothing is patched)."}),
+            "character_lora": (_lora_list(), {"tooltip": "LoRA whose input directions are cleaned."}),
+            "character_strength": ("FLOAT", {"default": 1.0, "min": -4.0, "max": 4.0, "step": 0.01,
+                                             "tooltip": "Baked into the output."}),
+        }
+        for i in range(1, 5):
+            req[f"realism_lora_{i}"] = (none if i > 1 else _lora_list(),
+                                        {"default": "None"} if i > 1 else {"tooltip": "Realism LoRA (slot 1 is required)."})
+            req[f"realism_strength_{i}"] = ("FLOAT", {"default": 1.0, "min": -4.0, "max": 4.0, "step": 0.01,
+                                                      "tooltip": "Baked into the output."})
+        req.update({
+            "mu_char": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 100.0, "step": 0.05,
+                                  "tooltip": "Projection strength on the character: the part of A_C inside V_R shrinks by "
+                                             "1/(1+mu). 0 = plain sum, large = hard null-space projection."}),
+            "mu_real": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 100.0, "step": 0.05,
+                                  "tooltip": "Optional symmetric step: project the realism LoRAs off the character's V_C. "
+                                             "0 = off."}),
+            "energy": ("FLOAT", {"default": 0.9, "min": 0.01, "max": 1.0, "step": 0.01,
+                                 "tooltip": "k per module = smallest number of singular directions holding this fraction "
+                                            "of sum sigma^2."}),
+            "skip_modules": ("STRING", {"default": "adaLN_modulation,img_mod,txt_mod",
+                                        "tooltip": "Comma list of substrings; matching weights are copied untouched "
+                                                   "(plain rank-concat)."}),
+            "filename_prefix": ("STRING", {"default": "zqx_nplora"}),
+            "save_dtype": (SAVE_DTYPES, {"default": "float32"}),
+        })
+        return {"required": req}
+
+    RETURN_TYPES = ("STRING", "STRING")
+    RETURN_NAMES = ("lora_file", "report")
+    FUNCTION = "run"
+    CATEGORY = CAT_LORA
+    OUTPUT_NODE = True
+
+    def run(self, model, character_lora, character_strength, mu_char, mu_real, energy, skip_modules, filename_prefix,
+            save_dtype, **kw):
+        from ..patches.lora_merge import np_lora_merge
+        csd, cpath = _load_lora_file(character_lora)
+        reals = []
+        for i in range(1, 5):
+            n = kw[f"realism_lora_{i}"]
+            if n != "None":
+                reals.append((n, _load_lora_file(n)[0], kw[f"realism_strength_{i}"]))
+        res, info, n_via = np_lora_merge(model, (character_lora, csd, character_strength), reals, mu_char, mu_real,
+                                         energy, skip_modules)
+        meta = {"zqx_op": "np_lora", "zqx_character": os.path.basename(cpath), "zqx_character_strength": character_strength,
+                "zqx_realism": ",".join(f"{n}@{s}" for n, _, s in reals), "zqx_mu_char": mu_char,
+                "zqx_mu_real": mu_real, "zqx_energy": energy, "zqx_skip_modules": skip_modules}
+        fn, rel = save_lora_file(res, filename_prefix, save_dtype, meta)
+        write_report(fn, info)
+        npm = {k: v for k, v in info.items() if v["path"] == "np"}
+        lines = [f"saved: {fn}", f"weights written {len(res)}; NP-projected slices {len(npm)}, "
+                 f"other: {len(info) - len(npm)} (character only / realism only / skipped)"]
+        if npm:
+            eb = sum(v["char_energy_in_VR_before"] for v in npm.values()) / len(npm)
+            ea = sum(v["char_energy_in_VR_after"] for v in npm.values()) / len(npm)
+            lines.append(f"mean character energy inside V_R: before {eb:.4f}, after {ea:.4f}")
+        if n_via:
+            lines.append(f"{n_via} modules mapped via normalised names.")
+        lines.append("module: k_real | char energy in V_R before -> after | output rank")
+        for k, v in info.items():
+            if v["path"] == "np":
+                extra = f" | k_char {v['k_char']}" if "k_char" in v else ""
+                lines.append(f"  {k}: k {v['k_real']} | {v['char_energy_in_VR_before']:.4f} -> "
+                             f"{v['char_energy_in_VR_after']:.4f} | rank {v['rank_out']}{extra}")
+            else:
+                lines.append(f"  {k}: {v['path']}")
+        txt = "\n".join(lines)
+        return {"ui": {"text": ["\n".join(lines[:3])]}, "result": (rel, txt)}
+
+
+class ZQXSSRMerge:
+    DESCRIPTION = ("SSR-Merge (arXiv 2606.10617, Subspace Signal Routing): merges 1-4 LoRAs into one by a per-module "
+                   "least-squares router fitted on calibration activations. For each LoRA, one model forward at "
+                   "calib_sigma with only that LoRA active and its own prompt; per module G = sum z z^T, Q_k = (A_k x) z^T "
+                   "(z = A_comb x, streamed), R = Q (G + eps I)^-1, output lora_down = A_comb, lora_up = B_comb R. "
+                   "Works best when each LoRA has its own prompt; with the same prompt for all, the router tends "
+                   "towards the mean of the LoRAs.")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        from ..patches.lora_merge import MODULE_FILTERS
+        none = ["None"] + _lora_list()
+        req = {
+            "model": ("MODEL", {"tooltip": "Base model the LoRAs were trained on; LoRAs already on it stay active during "
+                                           "calibration."}),
+            "latent": ("LATENT", {"tooltip": "Calibration latent (size; batch 1). Its content is the x0 of the calibration "
+                                             "input x = sigma * noise + (1 - sigma) * latent: an empty latent gives pure "
+                                             "scaled noise, a VAE-encoded photo gives content-bearing activations."}),
+        }
+        for i in range(1, 5):
+            req[f"lora_{i}"] = (none if i > 1 else _lora_list(), {"default": "None"} if i > 1 else {})
+            req[f"strength_{i}"] = ("FLOAT", {"default": 1.0, "min": -4.0, "max": 4.0, "step": 0.01,
+                                              "tooltip": "Used in calibration and baked into the output."})
+        req["conditioning_1"] = ("CONDITIONING", {"tooltip": "Calibration prompt of lora_1."})
+        req.update({
+            "calib_sigma": sigma_input(0.6, "Sigma of the single calibration forward per LoRA (ZQX Sigmas To Text shows "
+                                            "your schedule)."),
+            "ridge_eps": ("FLOAT", {"default": 1e-4, "min": 0.0, "max": 1.0, "step": 1e-5, "round": 1e-7,
+                                    "tooltip": "Ridge term added to G / N (official default 1e-4)."}),
+            "module_filter": (MODULE_FILTERS, {"default": "all",
+                                               "tooltip": "Which modules get a router: all, attention only, or MLP only. "
+                                                          "The others are written as the plain sum of the LoRAs."}),
+            "filename_prefix": ("STRING", {"default": "zqx_ssr"}),
+            "save_dtype": (SAVE_DTYPES, {"default": "float32"}),
+        })
+        opt = {f"conditioning_{i}": ("CONDITIONING", {"tooltip": f"Calibration prompt of lora_{i} (required when it is set)."})
+               for i in range(2, 5)}
+        return {"required": req, "optional": opt}
+
+    RETURN_TYPES = ("STRING", "STRING")
+    RETURN_NAMES = ("lora_file", "report")
+    FUNCTION = "run"
+    CATEGORY = CAT_LORA
+    OUTPUT_NODE = True
+
+    def run(self, model, latent, calib_sigma, ridge_eps, module_filter, filename_prefix, save_dtype, **kw):
+        from ..patches.lora_merge import ssr_merge
+        items = []
+        for i in range(1, 5):
+            n = kw.get(f"lora_{i}", "None")
+            if n == "None":
+                continue
+            cond = kw.get(f"conditioning_{i}", None)
+            if cond is None:
+                raise ValueError(f"ZQX SSR-Merge: lora_{i} is set but conditioning_{i} is not connected")
+            items.append((n, _load_lora_file(n)[0], kw[f"strength_{i}"], cond))
+        res, info, forwards = ssr_merge(model, items, latent, calib_sigma, ridge_eps, module_filter)
+        meta = {"zqx_op": "ssr_merge", "zqx_sources": ",".join(f"{n}@{s}" for n, _, s, _ in items),
+                "zqx_calib_sigma": calib_sigma, "zqx_ridge_eps": ridge_eps, "zqx_module_filter": module_filter}
+        fn, rel = save_lora_file(res, filename_prefix, save_dtype, meta)
+        write_report(fn, {"modules": info, "forwards_per_lora": forwards})
+        routed = {k: v for k, v in info.items() if not v.get("passthrough")}
+        lines = [f"saved: {fn}", f"weights written {len(res)}; routed slices {len(routed)}, passthrough "
+                 f"{len(info) - len(routed)}; calibration forwards per LoRA: {forwards}"]
+        if routed:
+            conds = sorted(((v["cond"], k) for k, v in routed.items()), reverse=True)
+            lines.append(f"condition number of G/N + eps I: max {conds[0][0]:.3g}, median {conds[len(conds) // 2][0]:.3g}")
+            lines.append("module: condition number | tokens | rank")
+            lines += [f"  {k}: {c:.3g} | {routed[k]['tokens']} | {routed[k]['rank']}" for c, k in conds]
+        txt = "\n".join(lines)
+        return {"ui": {"text": ["\n".join(lines[:3])]}, "result": (rel, txt)}

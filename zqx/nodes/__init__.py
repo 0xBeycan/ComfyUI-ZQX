@@ -1,8 +1,8 @@
 from .attention_nodes import ZQXReferenceAttention
 from .edit_nodes import ZQXActivationSteering, ZQXUCETextEdit
 from .lora_nodes import (ZQXKLoRA, ZQXLoRAArithmetic, ZQXLoRACommonSubspace, ZQXLoRAConflictReport, ZQXLoRAGuidance,
-                         ZQXLoRASurgery, ZQXScheduledLoRA, ZQXScheduledLoRABypass, ZQXScheduledLoRAStackBypass,
-                         ZQXSpatialLoRA)
+                         ZQXLoRASurgery, ZQXNPLoRAMerge, ZQXScheduledLoRA, ZQXScheduledLoRABypass,
+                         ZQXScheduledLoRAStackBypass, ZQXSpatialLoRA, ZQXSSRMerge)
 from .sampling_nodes import (ZQXBlockSpec, ZQXCADS, ZQXDiTPAG, ZQXLowFreqNoise, ZQXSigmaSplitGuider,
                              ZQXSigmasToText)
 from .scoring_nodes import (ZQXRealismLoRAAblation, ZQXScorerBackgroundSharpness, ZQXScorerClipSimilarity,
@@ -22,6 +22,8 @@ _NODES = [
     (ZQXLoRAArithmetic, "ZQX LoRA Arithmetic"),
     (ZQXLoRASurgery, "ZQX LoRA Surgery"),
     (ZQXLoRACommonSubspace, "ZQX LoRA Common Subspace"),
+    (ZQXNPLoRAMerge, "ZQX NP-LoRA Merge (soft)"),
+    (ZQXSSRMerge, "ZQX SSR-Merge"),
     (ZQXLoRAConflictReport, "ZQX LoRA Conflict Report"),
     (ZQXRealismLoRAAblation, "ZQX Realism LoRA Ablation (identity-safe)"),
     # guidance / conditioning

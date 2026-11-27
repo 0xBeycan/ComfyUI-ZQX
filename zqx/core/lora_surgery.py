@@ -78,6 +78,37 @@ def dare_up(f: LoraFactors, drop_rate: float, generator: torch.Generator) -> Lor
     return LoraFactors(ff.up * keep / (1.0 - drop_rate), ff.down, 1.0, list(f.source_keys))
 
 
+def della_up(f: LoraFactors, drop_rate: float, epsilon: float, generator: torch.Generator) -> LoraFactors:
+    """DELLA MAGPRUNE (arXiv 2406.11617) on the entries of the up factor, mirroring dare_up.
+
+    Per row of `up`, entries are ranked by magnitude, r_i = 0 for the largest ... n-1 for the smallest, and dropped
+    with p_i = p_min + (epsilon / n) * r_i, p_min = p - epsilon / 2 (the drop probability rises as the magnitude rank
+    falls; mean drop rate ~ p).  Survivors are rescaled by 1 / (1 - p_i), so E[result] = delta_W, and the result stays
+    exactly low rank.  epsilon = 0 is DARE with drop rate p.
+    """
+    if not (0.0 <= drop_rate < 1.0):
+        raise ValueError("drop_rate must be in [0, 1)")
+    if epsilon < 0 or drop_rate - epsilon / 2 < 0 or drop_rate + epsilon / 2 >= 1.0:
+        raise ValueError(f"DELLA needs 0 <= p - eps/2 and p + eps/2 < 1 (p={drop_rate}, eps={epsilon})")
+    ff = f.folded(torch.float32)
+    if drop_rate == 0.0 and epsilon == 0.0:
+        return ff
+    up = ff.up
+    p = della_drop_probabilities(up, drop_rate, epsilon)
+    keep = (torch.rand(up.shape, generator=generator, dtype=torch.float64) >= p)
+    scale = keep.to(torch.float64) / (1.0 - p)
+    return LoraFactors((up.to(torch.float64) * scale).to(torch.float32), ff.down, 1.0, list(f.source_keys))
+
+
+def della_drop_probabilities(up: torch.Tensor, drop_rate: float, epsilon: float) -> torch.Tensor:
+    """p_i of della_up (for tests / reports)."""
+    n = up.shape[1]
+    order = torch.argsort(up.abs(), dim=1, descending=True, stable=True)
+    ranks = torch.empty_like(order)
+    ranks.scatter_(1, order, torch.arange(n, dtype=order.dtype).expand_as(order).contiguous())
+    return (drop_rate - epsilon / 2) + (epsilon / n) * ranks.to(torch.float64)
+
+
 def scale_factors(f: LoraFactors, c: float) -> LoraFactors:
     ff = f.folded(torch.float32)
     return LoraFactors(ff.up * c, ff.down, 1.0, list(f.source_keys))

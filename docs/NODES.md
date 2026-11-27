@@ -160,6 +160,7 @@ per-block report (`*_report.json`).
 | `target_sub` | ΔW₁ − λQ₁Q₁ᵀΔW₂: subtract only the part of ΔW₂ inside the character's subspace | same |
 | `knots_ties` | TIES (2306.01708) in a shared SVD basis (KnOTS 2410.19735), optional DARE (2311.03099); exact low rank | KnOTS+TIES |
 | `ties_dense` | TIES on the dense ΔW + truncated SVD (`svd_rank`); the relative error is reported | TIES |
+| `norm_cap` (0.3.0) | ΔW₁ + c·ΔW₂, c = min(1, λ‖ΔW₁‖_F / ‖ΔW₂‖_F) per weight: LoRA 2 never exceeds λ times LoRA 1 (exact, rank r₁+r₂); LoRA-2-only weights are kept at full strength | norm capping (heuristic) |
 
 | Parameter | Meaning |
 |---|---|
@@ -172,6 +173,7 @@ per-block report (`*_report.json`).
 | `svd_rank` | Output rank of `ties_dense`. |
 | `seed` | DARE seed. |
 | `filename_prefix`, `save_dtype` | Output name and dtype. |
+| `norm_cap_scope` (optional, 0.3.0) | `norm_cap` only. `all` (default): cap every shared weight. `top_density`: cap only the `density` fraction of shared weights the Conflict Report ranks most entangled (\|cos\| · E1in2); the other shared weights are added at full strength. |
 
 **Key formats.**
 * Supported: kohya/musubi (`lora_down/lora_up` + `.alpha`), diffusers/peft (`lora_A/lora_B`, `.lora_A.default`), old
@@ -437,9 +439,11 @@ rank truncation, spectrum shaping, DARE.
 | `max_rank` | Keep at most this many singular directions per weight (0 = all). |
 | `energy_keep` | Keep the smallest rank that holds this fraction of Σσ². |
 | `spectrum_power` | σᵢ → σ₁ (σᵢ/σ₁)ᵖ; p < 1 flattens, p > 1 concentrates. `power_preserve` = keep σ₁ or ‖ΔW‖_F. |
-| `dare_drop` | DARE on the up factor (unbiased, stays exactly low rank). |
+| `dare_drop` | DARE on the up factor (unbiased, stays exactly low rank). With `drop_method = della` this is the mean drop rate p. |
+| `drop_method` (optional, 0.3.0) | `dare` (default, uniform drop) or `della`: DELLA MAGPRUNE (arXiv 2406.11617) on the up factor — per row, entries ranked by magnitude (rank 0 = largest), drop probability p_i = p − ε/2 + (ε/n)·r_i, so it rises as the magnitude rank falls; survivors rescaled by 1/(1 − p_i) (unbiased, exactly low rank, seeded). |
+| `della_epsilon` (optional, 0.3.0) | ε, the spread of the drop probabilities (default 0.1; the paper gives no default). Needs p − ε/2 ≥ 0 and p + ε/2 < 1; ε = 0 equals DARE. |
 
-**Sources:** Eckart–Young (truncation), DARE (arXiv 2311.03099), B-LoRA-style block selection (arXiv 2403.14572).
+**Sources:** Eckart–Young (truncation), DARE (arXiv 2311.03099), DELLA (arXiv 2406.11617), B-LoRA-style block selection (arXiv 2403.14572).
 **Start:** try `drop_kinds = modulation` and `energy_keep = 0.9` on the character LoRA, one at a time.
 **Risks:** heuristic hypotheses (e.g. "the AI look lives in the weak directions / modulation layers") — measure.
 
@@ -574,6 +578,83 @@ carries less of the LoRA, which strengthens it through CFG).
 * Per-forward cost: one low-rank product per patched module and active row (no weight rebuild).
 * Do not stack with core **LoraLoaderBypass** on the same layers (raises); normal LoraLoader / merged LoRAs are fine.
 * The equivalence to merged weights is tested on CPU; int8 / ConvRot speed and equality must be checked on GPU.
+
+---
+
+## 21. ZQX NP-LoRA Merge (soft)
+
+**What it does:** merges a character LoRA with 1–4 realism LoRAs into one new LoRA file (`models/loras/zqx/`, + JSON
+report).  Per module, the character LoRA stops reading the input directions the realism LoRAs read: its input
+factor is softly projected off the realism LoRAs' top right-singular vectors V_R.
+
+1. R = exact rank-concat of the realism slots (strengths in B).
+2. V_R, V_C = right singular bases of ΔW_R, ΔW_C from the thin QR of B and Aᵀ and the SVD of the r×r core (no dense
+   ΔW); k = smallest number of directions holding `energy` of Σσ².
+3. A_C' = A_C − c_C (A_C V_R) V_Rᵀ, c = μ/(1+μ) (the minimiser of ‖A' − A‖² + μ‖A'V‖²).
+4. If `mu_real` > 0: A_R' = A_R − c_R (A_R V_C) V_Cᵀ (V_C of the original character).
+5. Output = [B_R | B_C]·[A_R'; A_C'] — exact, rank r_R + r_C.
+
+All math runs per LoRA module (Z-Image `to_q` / `to_k` / `to_v` separately, never across the fused qkv); for writing
+the slices are embedded into ComfyUI's fused weight (exact).  Output keys: ComfyUI generic format, alpha = rank.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `model` | — | Only used for the key map / weight shapes (nothing is patched). |
+| `character_lora`, `character_strength` | —, 1.0 | LoRA whose input directions are cleaned; strength baked in. |
+| `realism_lora_1` … `realism_lora_4`, `realism_strength_i` | slot 1 required, 2–4 `None` | Realism LoRAs (rank-concatenated); strengths baked in. |
+| `mu_char` | 0.5 | Projection strength on the character: the part of A_C inside V_R shrinks by 1/(1+μ). 0 = plain sum, large = hard null-space projection. |
+| `mu_real` | 0.0 | Optional symmetric step (realism projected off the character's V_C); 0 = off. |
+| `energy` | 0.9 | Picks k per module (fraction of Σσ² kept in V). |
+| `skip_modules` | `adaLN_modulation,img_mod,txt_mod` | Comma list of substrings; matching weights are copied untouched (plain rank-concat). |
+| `filename_prefix`, `save_dtype` | `zqx_nplora`, float32 | Output name / dtype. |
+
+**Outputs:** `lora_file` (relative name, load with LoraLoader or the Scheduled LoRA nodes); `report` (STRING) — per
+module k, the fraction of character energy inside V_R before → after, output rank; modules that were character-only /
+realism-only / skipped.
+
+**Source:** NP-LoRA, arXiv 2511.11051.  **Start:** μ 0.5, energy 0.9, one realism LoRA; compare with μ 0 (= plain sum)
+on fixed seeds.  **Risks:** if the realism LoRA reads the same input directions identity needs, identity weakens;
+watch modules with a high "before" energy.  Untested on real LoRAs.
+
+---
+
+## 22. ZQX SSR-Merge
+
+**What it does:** merges 1–4 LoRAs into one LoRA with a per-module least-squares router fitted on calibration
+activations (no training, no ground-truth images).  For each LoRA k it runs **one** model forward at `calib_sigma`
+(an Euler step over the sigmas [calib_sigma, 0] at CFG 1, so only the cond pass runs) with **only LoRA k active**
+(bypass engine, active-rows override) and LoRA k's own prompt.  Every module input x is streamed into
+z = A_comb x, G += z zᵀ, Q[k-block] += (A_k x) zᵀ (raw activations are never stored).  Then
+R = (Q/N)(G/N + εI)⁻¹ (float64 `torch.linalg.solve`), lora_down = A_comb, lora_up = B_comb R.  Like the official code:
+G and Q are normalised by the token count N, a module only one LoRA touches is passed through unchanged, and a LoRA
+only accumulates into modules it touches.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `model` | — | Base model the LoRAs were trained on. LoRAs already on it (merged or bypass rows) stay active during calibration. |
+| `latent` | — | Calibration latent (size; batch 1). Its content is the x0 of x = σ·noise + (1−σ)·latent: an empty latent gives pure scaled noise, a VAE-encoded photo gives content-bearing activations. |
+| `lora_1` … `lora_4`, `strength_i` | slot 1 required, 2–4 `None` | LoRAs to merge; the strength is used in calibration and baked into the output. |
+| `conditioning_1` (required), `conditioning_2..4` (optional) | — | Calibration prompt of each LoRA (required when its slot is set). |
+| `calib_sigma` | 0.6 | Sigma of the single calibration forward per LoRA (ZQX Sigmas To Text shows your schedule). |
+| `ridge_eps` | 1e-4 | Ridge term added to G/N (official default). |
+| `module_filter` | all | `all`, `attn` (attention projections) or `mlp`: which modules get a router; the others are written as the plain sum. |
+| `filename_prefix`, `save_dtype` | `zqx_ssr`, float32 | Output name / dtype. |
+
+**Outputs:** `lora_file`; `report` (STRING) — routed / passthrough module counts, forwards per LoRA (1 each), and every
+routed module's condition number of G/N + εI, token count and rank (the JSON report has the same per module).
+
+**Source:** SSR-Merge (Wei et al., ICML 2026, arXiv 2606.10617), official code `github.com/nagara214/SSR-Merge`
+(`ssr_merge/core.py`, read for this implementation).  Deviation: the official runner calibrates with a 1-step
+pipeline call; here the sigma is an input (default 0.6).
+
+**Note — prompt separability.**  The paper's tasks are prompt-separable (each LoRA has its own subject/prompt).  When
+all LoRAs fire on the same prompt the activations Z_k of the K calibration passes are nearly identical; then
+G ≈ K·ZZᵀ and Q ≈ ZZᵀ, so R ≈ I/K and the router tends towards the **mean** of the LoRAs (each at 1/K strength), not
+towards their plain sum (tested).  Character + realism LoRAs used on the same prompt are therefore the weak case.
+
+**Start:** one prompt per LoRA that triggers it (character prompt with the trigger word; a realism scene prompt);
+calib_sigma 0.6.  **Risks:** large condition numbers (> 1e8) mean the router is poorly determined for that module —
+raise `ridge_eps`.  Untested on real LoRAs.
 
 ---
 

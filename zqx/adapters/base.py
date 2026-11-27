@@ -131,6 +131,15 @@ class ModelAdapter:
                 return stream
         raise AdapterError(f"ZQX: no token-stream rule for {model_key}")
 
+    # (regex, family) for merges that filter modules: attn | mlp (anything else: other)
+    family_rules: List[Tuple[str, str]] = []
+
+    def module_family(self, model_key: str) -> str:
+        for rx, fam in self.family_rules:
+            if re.search(rx, model_key):
+                return fam
+        return "other"
+
     def module_kind(self, model_key: str) -> str:
         for rx, kind in self.module_kind_rules:
             if re.search(rx, model_key):

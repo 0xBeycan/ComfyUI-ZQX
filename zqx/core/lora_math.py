@@ -99,6 +99,22 @@ def op_target_sub(f1: LoraFactors, f2: LoraFactors, lam: float) -> LoraFactors:
     return LoraFactors(up.to(torch.float32), down.to(torch.float32), 1.0, list(f1.source_keys) + list(f2.source_keys))
 
 
+def frob_norm(f: LoraFactors) -> float:
+    """||scale * up @ down||_F without forming the dense matrix."""
+    u = f.up.to(torch.float64) * f.scale
+    d = f.down.to(torch.float64)
+    return math.sqrt(max(float(torch.trace((u.T @ u) @ (d @ d.T))), 0.0))
+
+
+def op_norm_cap(f1: LoraFactors, f2: LoraFactors, lam: float) -> Tuple[LoraFactors, Dict[str, float]]:
+    """dW1 + c dW2 with c = min(1, lam ||dW1||_F / ||dW2||_F): LoRA 2 never exceeds lam times LoRA 1 (exact)."""
+    if lam < 0:
+        raise ValueError("lam must be >= 0")
+    n1, n2 = frob_norm(f1), frob_norm(f2)
+    c = 1.0 if n2 == 0 else min(1.0, lam * n1 / n2)
+    return concat_factors([(1.0, f1), (c, f2)]), {"norm_cap_scale": c, "norm1": n1, "norm2": n2}
+
+
 # ---------------------------------------------------------------------------------------------
 # TIES / DARE primitives (operate on arbitrary same-shape tensors)
 # ---------------------------------------------------------------------------------------------

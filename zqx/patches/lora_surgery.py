@@ -22,11 +22,15 @@ def parse_kinds(spec: str, allowed: Sequence[str]) -> List[str]:
 
 def surgery(adapter, factors: Dict[str, LoraFactors], block_weights: str = "", drop_kinds: str = "",
             strength: float = 1.0, max_rank: int = 0, energy_keep: float = 1.0, spectrum_power: float = 1.0,
-            power_preserve: str = "top", dare_drop: float = 0.0, seed: int = 0) -> Tuple[Dict[str, LoraFactors], dict]:
+            power_preserve: str = "top", dare_drop: float = 0.0, seed: int = 0, drop_method: str = "dare",
+            della_epsilon: float = 0.1) -> Tuple[Dict[str, LoraFactors], dict]:
     """Apply, per model weight: block/kind multiplier -> rank truncation (max_rank and/or energy_keep) ->
-    spectrum power -> DARE on the up factor.  Weights whose multiplier is 0 are dropped from the file."""
+    spectrum power -> DARE (or DELLA MAGPRUNE, drop_method='della') on the up factor.  Weights whose multiplier
+    is 0 are dropped from the file."""
     if not (0.0 < energy_keep <= 1.0):
         raise ValueError("energy_keep must be in (0, 1]")
+    if drop_method not in ("dare", "della"):
+        raise ValueError("drop_method must be 'dare' or 'della'")
     per_block, groups = parse_block_weights(block_weights)
     kinds = parse_kinds(drop_kinds, adapter.MODULE_KINDS)
     g = torch.Generator(device="cpu").manual_seed(int(seed))
@@ -63,7 +67,7 @@ def surgery(adapter, factors: Dict[str, LoraFactors], block_weights: str = "", d
             s2 = s_new
         cur = LS.from_svd(u[:, :r], s2, v[:, :r], f.source_keys)
         if dare_drop > 0:
-            cur = LS.dare_up(cur, dare_drop, g)
+            cur = LS.dare_up(cur, dare_drop, g) if drop_method == "dare" else LS.della_up(cur, dare_drop, della_epsilon, g)
         info["rank_out"] = cur.rank
         out[k] = cur
         report["layers"][k] = info

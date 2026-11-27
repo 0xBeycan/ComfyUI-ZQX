@@ -273,3 +273,20 @@ patches, `patches_to_add_patches_dict` restores the tuple keys of offsets) when 
 parsed block weights are empty and `uncond_factor == 1`; otherwise it becomes a bypass row whose curve, per-key block
 weights and uncond factor go into the registry.  Merge rows are added before the bypass install, so a node that only
 merges creates no injection.
+
+### 8.3 Offline merges (`core/lora_merge.py`, `patches/lora_merge.py`)
+* **Key space.**  `lora_arith.lora_to_slice_space` maps each LoRA module to `(model_key, offset)` with the same key map
+  (and normalised-name fallback) as `lora_to_model_space`, but keeps output slices of fused weights separate
+  (Z-Image `to_q/to_k/to_v`).  All projections / routers are computed per slice, so nothing mixes q, k and v.
+  `slices_to_model_space` embeds the slices into the fused weight (`lora_io.embed_slice`, exact zero padding) and
+  rank-concatenates; files are written by `save_lora_file` (scale folded into up, alpha = rank).
+* **NP-LoRA:** singular bases from `lora_surgery.lora_svd` (thin QR of B and Aᵀ + SVD of the r×r core).
+* **SSR-Merge:** calibration uses the bypass engine on a clone (rows at their strengths) with the active-rows override
+  (incoming rows stay on) and the capture hook; one Euler step over [calib_sigma, 0] at CFG 1 = exactly one model
+  call (counted by the engine, reported).  Statistics stream into per-slice `SSRUnit`s (z in float32 on the compute
+  device, G/Q accumulated in float64 on CPU); a slice with no activations raises (e.g. a LoRA module ComfyUI's key map
+  cannot load, which therefore was not bypassed).  With identical activations for all K tasks R = I/K exactly (the
+  merge becomes the mean), tested.
+* **norm_cap:** Frobenius norms from the factors (tr((UᵀU)(DDᵀ))), exact rank-concat ΔW₁ + cΔW₂.
+* **DELLA:** `lora_surgery.della_up` mirrors `dare_up` (drop on the up factor, unbiased, exactly low rank); ranks per
+  row of the up factor (row-wise ranking is what the paper reports as better than layer-wise).

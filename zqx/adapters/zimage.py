@@ -41,6 +41,7 @@ class ZImageAdapter(ModelAdapter):
         (r"(^|\.)(x_embedder|noise_refiner)\.", "image"),
         (r"(^|\.)layers\.\d+\.|(^|\.)final_layer\.linear\.", "joint"),
     ]
+    family_rules = [(r"\.attention\.", "attn"), (r"\.feed_forward\.", "mlp")]
     module_kind_rules = [
         (r"(^|\.)(context_refiner|cap_embedder)\.", "text"),
         (r"(adaLN_modulation|(^|\.)t_embedder\.|(^|\.)time_text_embed\.|clip_text_pooled_proj)", "modulation"),

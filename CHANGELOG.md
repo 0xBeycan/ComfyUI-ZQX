@@ -14,6 +14,14 @@ New nodes:
 - **ZQX Scheduled LoRA (Bypass)** and **ZQX Scheduled LoRA Stack (Bypass)** (4 slots): early / mid / late sigma
   plateaus with centred ramps (`blend`), block weights, CFG-split `uncond_factor`; constant rows go through
   `add_patches` (merge), all-zero rows are skipped.  Curve functions in `zqx/core/schedule.py`.
+- **ZQX NP-LoRA Merge (soft)** (arXiv 2511.11051) and **ZQX SSR-Merge** (arXiv 2606.10617): offline merges that
+  write a standard LoRA; math per LoRA module (Z-Image q/k/v slices separately), exact embedding into fused weights.
+
+Changes (existing modes / defaults byte-identical, new inputs optional):
+- ZQX LoRA Arithmetic: new mode `norm_cap` (‖ΔW₂‖ ≤ λ‖ΔW₁‖ per weight) and optional input `norm_cap_scope`
+  (`all` / `top_density`, the Conflict Report's |cos|·E1in2 ranking).
+- ZQX LoRA Surgery: optional `drop_method` (`dare` / `della`, DELLA MAGPRUNE, arXiv 2406.11617) and `della_epsilon`.
+- Adapters: `module_family` (attn / mlp) rules.
 
 ## 0.2.0 — 2026-09-28
 Renamed to **ComfyUI-ZQX**; menu categories are now `ZQX/attention`, `ZQX/lora`, `ZQX/guidance`, `ZQX/model-edit`,

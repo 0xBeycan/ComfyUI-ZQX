@@ -35,6 +35,7 @@ class QwenImageAdapter(ModelAdapter):
         (r"\.attn\.(add_q_proj|add_k_proj|add_v_proj|to_add_out)\.|\.txt_mlp\.|(^|\.)txt_in\.", "text"),
         (r"\.attn\.(to_q|to_k|to_v|to_out)\.|\.img_mlp\.|(^|\.)(img_in|proj_out)\.", "image"),
     ]
+    family_rules = [(r"\.attn\.", "attn"), (r"\.(img_mlp|txt_mlp)\.", "mlp")]
     module_kind_rules = [
         (r"\.attn\.(add_q_proj|add_k_proj|add_v_proj|to_add_out)\.", "text"),
         (r"\.txt_mlp\.", "text"),

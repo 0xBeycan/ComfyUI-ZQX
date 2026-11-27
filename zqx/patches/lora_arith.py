@@ -19,10 +19,11 @@ from typing import Dict, List, Optional, Tuple
 import torch
 
 from ..core import lora_math as LM
-from ..core.lora_io import (LoraFactors, LoraFormatError, factors_to_state_dict, parse_lora_state_dict,
-                            to_model_key_space)
+from ..core.lora_io import (LoraFactors, LoraFormatError, concat_factors, embed_slice, factors_to_state_dict,
+                            parse_lora_state_dict, to_model_key_space)
 
-MODES = ["add", "negate", "clean_col", "clean_row", "target_sub", "knots_ties", "ties_dense"]
+MODES = ["add", "negate", "clean_col", "clean_row", "target_sub", "knots_ties", "ties_dense", "norm_cap"]
+NORM_CAP_SCOPES = ["all", "top_density"]
 _PREFIXES = ("diffusion_model.", "transformer.", "lora_unet_", "lycoris_", "base_model.model.", "unet.")
 
 
@@ -69,12 +70,89 @@ def lora_to_model_space(model_patcher, lora_sd) -> Tuple[Dict[str, LoraFactors],
     return mapped, via_norm, unmapped
 
 
+SliceKey = Tuple[str, Optional[Tuple[int, int, int]]]
+
+
+def lora_to_slice_space(model_patcher, lora_sd) -> Tuple[Dict[SliceKey, LoraFactors], List[str], List[str]]:
+    """Like lora_to_model_space, but fused-weight slices stay separate: {(model_key, offset or None): factors} in the
+    LoRA's own module space (e.g. Z-Image to_q / to_k / to_v stay three modules).  Only output-side slices (dim 0)
+    are accepted.  Returns (factors, lora keys mapped via normalised names, unmapped lora keys)."""
+    modules = parse_lora_state_dict(lora_sd)
+    km, norm = model_key_map(model_patcher)
+    shapes = {k: tuple(v.shape) for k, v in model_patcher.model.state_dict().items()}
+    out: Dict[SliceKey, LoraFactors] = {}
+    via_norm, unmapped = [], []
+    for base, f in modules.items():
+        target = km.get(base)
+        if target is None:
+            target = norm.get(_normalize(base))
+            if target is not None:
+                via_norm.append(base)
+        if target is None:
+            unmapped.append(base)
+            continue
+        mkey, offset = target if isinstance(target, tuple) else (target, None)
+        if mkey not in shapes or len(shapes[mkey]) != 2:
+            raise LoraFormatError(f"key map points {base!r} at {mkey!r}, which is not a 2-D model weight")
+        out_full, in_full = int(shapes[mkey][0]), int(shapes[mkey][1])
+        if offset is None:
+            if f.shape != (out_full, in_full):
+                raise LoraFormatError(f"{base}: LoRA shape {f.shape} != weight shape {(out_full, in_full)}")
+            key = (mkey, None)
+        else:
+            dim, start, size = (int(v) for v in offset)
+            if dim != 0:
+                raise LoraFormatError(f"{base}: input-side slices are not supported by this merge")
+            if f.shape != (size, in_full):
+                raise LoraFormatError(f"{base}: LoRA slice shape {f.shape} != ({size}, {in_full})")
+            key = (mkey, (dim, start, size))
+        out[key] = f if key not in out else concat_factors([(1.0, out[key]), (1.0, f)])
+    return out, via_norm, unmapped
+
+
+def slices_to_model_space(slices: Dict[SliceKey, LoraFactors], model_patcher) -> Dict[str, LoraFactors]:
+    """Embed slice factors into their fused weights (zero padding) and rank-concatenate per weight (exact)."""
+    shapes = {k: tuple(v.shape) for k, v in model_patcher.model.state_dict().items()}
+    grouped: Dict[str, List[LoraFactors]] = {}
+    for (mkey, offset), f in slices.items():
+        shp = shapes[mkey]
+        grouped.setdefault(mkey, []).append(embed_slice(f, (int(shp[0]), int(shp[1])), offset))
+    return {k: (fs[0].folded(torch.float32) if len(fs) == 1 else concat_factors([(1.0, f) for f in fs]))
+            for k, fs in grouped.items()}
+
+
+def slice_name(key: SliceKey) -> str:
+    mkey, off = key
+    return mkey if off is None else f"{mkey}[{off[1]}:{off[1] + off[2]}]"
+
+
+def norm_cap_keys(f1: Dict[str, LoraFactors], f2: Dict[str, LoraFactors], scope: str, density: float):
+    """Shared keys the norm cap applies to.  'top_density': the ceil(density * n) shared keys with the highest
+    |cos| * E1in2 (the Conflict Report's "most entangled" ranking, from lora_math.pair_stats)."""
+    shared = sorted(set(f1) & set(f2))
+    if scope == "all":
+        return set(shared)
+    if scope != "top_density":
+        raise ValueError(f"norm_cap scope must be one of {NORM_CAP_SCOPES}")
+    if not (0.0 < density <= 1.0):
+        raise ValueError("density must be in (0, 1]")
+    score = {}
+    for k in shared:
+        st = LM.pair_stats(f1[k], f2[k], density, dense=False)
+        score[k] = abs(st.cosine) * st.energy1_in_col2
+    n = int(math.ceil(density * len(shared)))
+    return set(sorted(shared, key=lambda k: (-score[k], k))[:n])
+
+
 def combine(f1: Dict[str, LoraFactors], f2: Dict[str, LoraFactors], mode: str, lam: float,
             w1: float = 1.0, w2: float = 1.0, density: float = 0.2, rank: int = 64,
-            dare_drop: float = 0.0, seed: int = 0, sign_method: str = "total") -> Tuple[Dict[str, LoraFactors], Dict[str, dict]]:
+            dare_drop: float = 0.0, seed: int = 0, sign_method: str = "total",
+            cap_keys=None) -> Tuple[Dict[str, LoraFactors], Dict[str, dict]]:
     """Apply `mode` per model weight key.  Keys present in only one LoRA:
     LoRA-1-only keys are kept unchanged (w1 for the TIES modes); LoRA-2-only keys enter only in
-    add / negate (+-lam) and the TIES modes (w2, untrimmed); the projection modes use LoRA 2 only as a direction."""
+    add / negate (+-lam) and the TIES modes (w2, untrimmed); the projection modes use LoRA 2 only as a direction.
+    norm_cap: dW1 + c dW2 with c = min(1, lam ||dW1|| / ||dW2||) on `cap_keys` (None = every shared key), c = 1 on
+    the other shared keys; LoRA-2-only keys are kept at full strength (no LoRA-1 update to compare against)."""
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}")
     out: Dict[str, LoraFactors] = {}
@@ -83,7 +161,13 @@ def combine(f1: Dict[str, LoraFactors], f2: Dict[str, LoraFactors], mode: str, l
     for k in keys:
         a, b = f1.get(k), f2.get(k)
         if a is not None and b is not None:
-            if mode == "add":
+            if mode == "norm_cap":
+                if cap_keys is None or k in cap_keys:
+                    r, i = LM.op_norm_cap(a, b, lam)
+                else:
+                    r, i = LM.op_add(a, b, 1.0), {"norm_cap_scale": 1.0, "capped": False}
+                info[k] = i
+            elif mode == "add":
                 r = LM.op_add(a, b, lam)
             elif mode == "negate":
                 r = LM.op_negate(a, b, lam)
@@ -107,7 +191,10 @@ def combine(f1: Dict[str, LoraFactors], f2: Dict[str, LoraFactors], mode: str, l
                 out[k] = a.folded(torch.float32)
             info.setdefault(k, {})["only"] = "lora1"
         else:
-            if mode in ("add", "negate"):
+            if mode == "norm_cap":
+                out[k] = b.folded(torch.float32)
+                info.setdefault(k, {})["only"] = "lora2"
+            elif mode in ("add", "negate"):
                 sgn = 1.0 if mode == "add" else -1.0
                 out[k] = LoraFactors(b.up * (b.scale * sgn * lam), b.down, 1.0, list(b.source_keys))
                 info.setdefault(k, {})["only"] = "lora2"
@@ -139,6 +226,9 @@ def expected_dense(a: Optional[LoraFactors], b: Optional[LoraFactors], mode: str
     if mode == "target_sub":
         q1 = LM.orth_basis(d1)
         return d1 - lam * q1 @ (q1.T @ d2)
+    if mode == "norm_cap":
+        n1, n2 = float(d1.norm()), float(d2.norm())
+        return d1 + (1.0 if n2 == 0 else min(1.0, lam * n1 / n2)) * d2
     raise ValueError(mode)
 
 
